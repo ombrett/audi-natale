@@ -122,7 +122,7 @@ enum SurfaceFit {
     /// un termine debole (×0.1, limitato a 50 cm) che distingue pose ugualmente "sulla carrozzeria"
     /// (es. una fiancata scivolata lungo l'auto o ruotata di 180°): non sposta i punti, sceglie solo tra le pose.
     static func cost(_ idx: [Int], _ scan: [SIMD3<Double>], _ s: Surface, _ phi: Double, _ t: SIMD3<Double>,
-                     prior: [[SIMD3<Double>]]?) -> Double {
+                     prior: [[SIMD3<Double>]]?, weight: Double = 0.1) -> Double {
         var total = 0.0, pr = 0.0
         for i in idx {
             let q = rot(phi, scan[i]) + t
@@ -130,7 +130,7 @@ enum SurfaceFit {
             if let prior { pr += prior[i].map { simd_distance($0, q) }.min().map { min($0, 0.5) } ?? 0.5 }
         }
         let n = Double(max(idx.count, 1))
-        return total / n + 0.1 * pr / n
+        return total / n + weight * pr / n
     }
 
     /// Posizioni di progetto (le due copie della Y) per ogni punto scansionato, per `fit(prior:)`.
@@ -143,7 +143,7 @@ enum SurfaceFit {
 
     /// ICP rifilato con raggio di ricerca decrescente (50 cm → 20 cm → 9 cm).
     private static func icp(_ idx: [Int], _ scan: [SIMD3<Double>], _ s: Surface, phi: Double, t: SIMD3<Double>, iterations: Int,
-                            scheduled: Bool, keep: Double, prior: [[SIMD3<Double>]]?) -> (phi: Double, t: SIMD3<Double>, cost: Double) {
+                            scheduled: Bool, keep: Double, prior: [[SIMD3<Double>]]?, weight: Double = 0.1) -> (phi: Double, t: SIMD3<Double>, cost: Double) {
         var phi = phi, t = t
         let pts = idx.map { scan[$0] }
         for it in 0..<iterations {
@@ -159,7 +159,7 @@ enum SurfaceFit {
             phi = sol.phi; t = sol.t
             if moved < 1e-5 && it > 9 { break }
         }
-        return (phi, t, cost(idx, scan, s, phi, t, prior: prior))
+        return (phi, t, cost(idx, scan, s, phi, t, prior: prior, weight: weight))
     }
 
     /// Allinea i punti della scansione (mondo AR) alla superficie dell'auto.
@@ -183,7 +183,11 @@ enum SurfaceFit {
         guard var b = best else { return nil }
         // 2) Rifinitura su tutti i punti.
         b = icp(all, scan, surface, phi: b.phi, t: b.t, iterations: 25, scheduled: false, keep: 0.8, prior: prior)
-        // 3) Uscita dai minimi locali (scivolamenti lungo superfici lisce come il cofano): piccoli spostamenti
+        // 3) Il progetto ha scelto la zona giusta; da qui decide la carrozzeria (riferimento molto più debole,
+        //    così un montaggio spostato di qualche cm rispetto al progetto non tira fuori i punti).
+        let w3 = 0.02
+        b.cost = cost(all, scan, surface, b.phi, b.t, prior: prior, weight: w3)
+        // Uscita dai minimi locali (scivolamenti lungo superfici lisce come il cofano): piccoli spostamenti
         //    e rotazioni, si tiene solo ciò che abbassa il costo.
         var improved = true, rounds = 0
         while improved && rounds < 6 {
@@ -192,12 +196,12 @@ enum SurfaceFit {
             for axis in 0..<3 {
                 for d in [-0.2, -0.1, -0.05, 0.05, 0.1, 0.2] {
                     var t2 = b.t; t2[axis] += d
-                    let r = icp(all, scan, surface, phi: b.phi, t: t2, iterations: 10, scheduled: false, keep: 0.9, prior: prior)
+                    let r = icp(all, scan, surface, phi: b.phi, t: t2, iterations: 10, scheduled: false, keep: 0.9, prior: prior, weight: w3)
                     if r.cost < b.cost - 1e-4 { b = r; improved = true }
                 }
             }
             for dp in [-0.1, -0.05, 0.05, 0.1] {
-                let r = icp(all, scan, surface, phi: b.phi + dp, t: b.t, iterations: 10, scheduled: false, keep: 0.9, prior: prior)
+                let r = icp(all, scan, surface, phi: b.phi + dp, t: b.t, iterations: 10, scheduled: false, keep: 0.9, prior: prior, weight: w3)
                 if r.cost < b.cost - 1e-4 { b = r; improved = true }
             }
         }
