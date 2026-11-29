@@ -164,10 +164,12 @@ struct Scan3DScreen: View {
                 }
             }
             let book = Codebook(controllers: hub.controllers, only: Set(hub.readyEnabled.map { $0.id }), coding: coding)
-            let secs = book.plan.estimatedSeconds(settle: coding == .sparse ? 0.4 : 0.75)
+            let secs = book.plan.estimatedSeconds(settle: coding == .binary ? 0.75 : 0.4)
             Text("\(book.total) pixel su \(book.entries.count) centraline → \(book.plan.frames.count) fotogrammi per vista, tutte le centraline insieme (circa \(Int(secs.rounded())) s).")
                 .font(.caption2).foregroundStyle(Theme.textSecondary)
-            Text(coding == .sparse
+            Text(coding == .color
+                 ? "Colori: ogni LED si accende in \(book.plan.weight) fotogrammi su \(book.plan.bits), in rosso, verde o blu: meno fotogrammi. Da provare: se trova pochi punti usa Rapida."
+                 : coding == .sparse
                  ? "Rapida: ogni LED si accende in \(book.plan.weight) fotogrammi su \(book.plan.bits), pochi LED accesi per volta e attesa adattiva. Se una vista viene male, riprova con Robusta."
                  : "Robusta: codice binario con fotogrammi complementari e attesa fissa, come nelle versioni precedenti.")
                 .font(.caption2).foregroundStyle(Theme.textSecondary)

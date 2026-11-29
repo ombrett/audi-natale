@@ -150,6 +150,32 @@ struct MappedPoint: Codable, Equatable, Identifiable {
     var manual = false
 }
 
+/// Immagine a colori (canali 0…255) per la codifica a colori della scansione.
+struct ColorImage: Equatable {
+    let width: Int
+    let height: Int
+    var r: [Float], g: [Float], b: [Float]
+
+    init(width: Int, height: Int, r: [Float], g: [Float], b: [Float]) {
+        precondition(r.count == width * height && g.count == r.count && b.count == r.count)
+        self.width = width; self.height = height; self.r = r; self.g = g; self.b = b
+    }
+
+    /// Luminosità media dei tre canali (per l'attesa adattiva e la dimensione).
+    var gray: GrayImage {
+        GrayImage(width: width, height: height, pixels: r.indices.map { (r[$0] + g[$0] + b[$0]) / 3 })
+    }
+
+    static func average(_ images: [ColorImage]) -> ColorImage? {
+        guard let f = images.first, images.allSatisfy({ $0.width == f.width && $0.height == f.height }) else { return nil }
+        var r = [Float](repeating: 0, count: f.r.count), g = r, b = r
+        for im in images { for i in r.indices { r[i] += im.r[i]; g[i] += im.g[i]; b[i] += im.b[i] } }
+        let k = 1 / Float(images.count)
+        for i in r.indices { r[i] *= k; g[i] *= k; b[i] *= k }
+        return ColorImage(width: f.width, height: f.height, r: r, g: g, b: b)
+    }
+}
+
 extension GrayImage {
     /// Variazione relativa tra due immagini nelle zone luminose: Σ|a−b| / Σ(max(a,b) − fondo) sui pixel
     /// sopra il 25% del picco. 0 = identiche; ~1 = luci completamente diverse. Serve a capire quando i LED
@@ -226,6 +252,51 @@ enum MappingDecoder {
         return (diff, codeMap)
     }
 
+    /// Codifica a colori: come la rapida (i `weight` fotogrammi più intensi sono quelli accesi, intensità =
+    /// canale più forte rispetto allo spento, così il blu conta quanto il rosso), poi in ognuno il canale
+    /// dominante dice il colore. Parola = fotogrammi accesi + colore di ciascuno.
+    private static func colorCodes(plan: MappingPlan, frames: [MappingPlan.Frame: ColorImage], options: DecodeOptions) -> (GrayImage, [Int])? {
+        guard let off = frames[.allOff] else { return nil }
+        var words: [ColorImage] = []
+        for j in 0..<plan.bits {
+            guard let f = frames[.word(j)], f.width == off.width, f.height == off.height else { return nil }
+            words.append(f)
+        }
+        let count = off.width * off.height, m = words.count, k = plan.weight
+        guard k > 0, k < m else { return nil }
+        // Intensità e canale dominante per fotogramma e pixel.
+        var inten = [[Float]](repeating: [Float](repeating: 0, count: count), count: m)
+        var chan = [[UInt8]](repeating: [UInt8](repeating: 0, count: count), count: m)
+        var diff = GrayImage(width: off.width, height: off.height)
+        for j in 0..<m {
+            let f = words[j]
+            for p in 0..<count {
+                let dr = max(0, f.r[p] - off.r[p]), dg = max(0, f.g[p] - off.g[p]), db = max(0, f.b[p] - off.b[p])
+                var v = dr, c: UInt8 = 1
+                if dg > v { v = dg; c = 2 }
+                if db > v { v = db; c = 3 }
+                inten[j][p] = v; chan[j][p] = c
+                if v > diff.pixels[p] { diff.pixels[p] = v }
+            }
+        }
+        guard let threshold = maskThreshold(diff, options) else { return nil }
+        var codeMap = [Int](repeating: -1, count: count)
+        var vals = [(Float, Int)](repeating: (0, 0), count: m)
+        for p in 0..<count {
+            let top = diff.pixels[p]
+            if top < threshold { continue }
+            for j in 0..<m { vals[j] = (inten[j][p], j) }
+            vals.sort { $0.0 > $1.0 }
+            let kth = vals[k - 1].0, next = vals[k].0
+            // Colori diversi danno intensità un po' diverse: soglia più larga della rapida, salto netto verso gli spenti.
+            guard kth >= 0.3 * top, kth - next >= 0.8 * options.bitContrast * top, next <= 0.5 * kth else { continue }
+            var w: UInt64 = 0
+            for i in 0..<k { let j = vals[i].1; w |= UInt64(chan[j][p]) << UInt64(2 * j) }
+            if let idx = plan.index(forCodeword: w) { codeMap[p] = idx }
+        }
+        return (diff, codeMap)
+    }
+
     /// Codifica rapida a peso costante: in ogni pixel i `weight` fotogrammi più luminosi (rispetto allo spento)
     /// sono quelli accesi. Deve esserci un salto netto tra il k-esimo e il successivo, altrimenti il pixel è
     /// ambiguo (due LED sovrapposti, riflesso) e viene scartato.
@@ -280,11 +351,13 @@ enum MappingDecoder {
     /// stesso codice formano un punto. LED fusi nell'immagine si separano perché hanno codici diversi.
     /// I punti luminosi senza codice valido restano come punti "senza indice" (correggibili a mano).
     static func decode(plan: MappingPlan, frames: [MappingPlan.Frame: GrayImage],
+                       colorFrames: [MappingPlan.Frame: ColorImage] = [:],
                        options: DecodeOptions = DecodeOptions()) -> [MappedPoint] {
         let decodedMap: (GrayImage, [Int])?
         switch plan.coding {
         case .binary: decodedMap = binaryCodes(plan: plan, frames: frames, options: options)
         case .sparse: decodedMap = sparseCodes(plan: plan, frames: frames, options: options)
+        case .color: decodedMap = colorCodes(plan: plan, frames: colorFrames, options: options)
         }
         guard let dm = decodedMap else { return [] }
         let diff = dm.0, codeMap = dm.1

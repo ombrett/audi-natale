@@ -338,6 +338,59 @@ check(GrayImage.relativeChange(stillA, stillA) < 0.01 && GrayImage.relativeChang
       "rapida: attesa adattiva riconosce immagine ferma e nuovo disegno",
       String(format: "uguali %.2f, spento→acceso %.2f, codice 1→2 %.2f", GrayImage.relativeChange(stillA, stillA), GrayImage.relativeChange(offImg, stillA), GrayImage.relativeChange(stillA, other)))
 
+// MARK: Codifica a colori
+let col800 = MappingPlan(ledCount: 800, coding: .color)
+let colWords = (0..<800).map { col800.codeword(forIndex: $0) }
+check(Set(colWords).count == 800 && (0..<800).allSatisfy { col800.index(forCodeword: colWords[$0]) == $0 }
+      && colWords.allSatisfy { MappingPlan.litMask($0, colored: true).nonzeroBitCount == col800.weight },
+      "colori: 800 parole distinte", "\(col800.weight) su \(col800.bits) fotogrammi, \(col800.frames.count) fotogrammi in tutto")
+let tCol = col800.estimatedSeconds(settle: 0.4)
+check(col800.frames.count < sp800.frames.count && tCol < 0.8 * tSp, "colori: più veloce della rapida",
+      String(format: "%d fotogrammi, %.0f s contro %d e %.0f s (robusta %.0f s)", col800.frames.count, tCol, sp800.frames.count, tSp, tBin))
+let colOn = (0..<col800.bits).map { j in (0..<200).filter { col800.isOn(index: $0, in: .word(j)) }.count }
+check(colOn.max()! - colOn.min()! <= 6, "colori: fotogrammi equilibrati", "\(colOn)")
+let colCB = Codebook(controllers: (0..<2).map { ControllerConfig(name: "P\($0)", bleName: "p\($0)", ledCount: 200, order: $0) }, coding: .color)
+let colT = colCB.targets(for: .word(0), on: .green)
+check(colT.values.allSatisfy { $0.allSatisfy { MappingPlan.symbolColors.contains($0) } } && colT.values.joined().contains(RGB(r: 0, g: 0, b: 255)),
+      "colori: le centraline ricevono solo rosso, verde, blu o spento")
+let col40 = MappingPlan(ledCount: 40, coding: .color)
+func renderColor(_ plan: MappingPlan, _ frame: MappingPlan.Frame, leds: [(Int, Double, Double)], w: Int, h: Int) -> ColorImage {
+    var r = [Float](repeating: 0, count: w * h), g = r, b = r
+    for y in 0..<h { for x in 0..<w {
+        let base = 20 + Float(x) * 0.1
+        r[y * w + x] = base + rng.next() * 6; g[y * w + x] = base + rng.next() * 6; b[y * w + x] = base + 4 + rng.next() * 6
+    } }
+    if h > 32 && w > 140 { for y in 28...32 { for x in 100...140 { r[y * w + x] += 60; g[y * w + x] += 55; b[y * w + x] += 50 } } }
+    for (i, lx, ly) in leds {
+        let sym = plan.symbol(index: i, in: frame)
+        guard sym != 0 else { continue }
+        // Colori della camera non puri: un po' di diafonia tra i canali, blu più debole.
+        let amp: (Float, Float, Float) = sym == 1 ? (200, 25, 15) : (sym == 2 ? (30, 190, 60) : (15, 50, 140))
+        for y in max(0, Int(ly) - 3)...min(h - 1, Int(ly) + 3) {
+            for x in max(0, Int(lx) - 3)...min(w - 1, Int(lx) + 3) {
+                let d2 = (Double(x) - lx) * (Double(x) - lx) + (Double(y) - ly) * (Double(y) - ly)
+                let e = Float(exp(-d2 / 2.0))
+                r[y * w + x] = min(255, r[y * w + x] + amp.0 * e); g[y * w + x] = min(255, g[y * w + x] + amp.1 * e); b[y * w + x] = min(255, b[y * w + x] + amp.2 * e)
+            }
+        }
+    }
+    return ColorImage(width: w, height: h, r: r, g: g, b: b)
+}
+var colFrames: [MappingPlan.Frame: ColorImage] = [:]
+var colGray: [MappingPlan.Frame: GrayImage] = [:]
+for f in col40.frames { let c = renderColor(col40, f, leds: ledPositions, w: W, h: H); colFrames[f] = c; colGray[f] = c.gray }
+let colMapped = MappingDecoder.decode(plan: col40, frames: colGray, colorFrames: colFrames)
+let colSum = MappingDecoder.summarize(colMapped, ledCount: 40)
+var colPosOK = true
+for p in colMapped { if let i = p.index, abs(p.x - (5 + Double(i) * 6.2) / Double(W - 1)) > 0.01 { colPosOK = false } }
+check(colMapped.count == 80 && colSum.decoded == 80 && colSum.missing.isEmpty && colSum.conflicts == 0 && colPosOK,
+      "colori: mappatura sintetica completa (80 punti, posizioni giuste)", "\(colMapped.count) punti, \(colSum.decoded) decodificati, \(col40.frames.count) fotogrammi")
+let colMergedPlan = MappingPlan(ledCount: 8, coding: .color)
+var colMergedFrames: [MappingPlan.Frame: ColorImage] = [:]
+for f in colMergedPlan.frames { colMergedFrames[f] = renderColor(colMergedPlan, f, leds: merged.map { ($0.0, $0.1, $0.2) }, w: 60, h: 20) }
+let colMergedIdx = Set(MappingDecoder.decode(plan: colMergedPlan, frames: colMergedFrames.mapValues { $0.gray }, colorFrames: colMergedFrames).compactMap { $0.index })
+check(colMergedIdx == [3, 4, 6], "colori: LED fusi separati per codice", "\(colMergedIdx.sorted())")
+
 // MARK: Identità LED e multicentralina
 let cA = ControllerConfig(name: "A", bleName: "ISP-A", ledCount: 200, order: 0)
 let cB = ControllerConfig(name: "B", bleName: "ISP-B", ledCount: 400, order: 1)

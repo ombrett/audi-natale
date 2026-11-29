@@ -50,7 +50,8 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var lastPosition: SIMD3<Float>?
     private var cancelled = false
     private var startedAt = Date()
-    private var grab: (remaining: Int, skip: Int, images: [GrayImage], frame: MappingPlan.Frame, done: ([GrayImage]) -> Void)?
+    private var grab: (remaining: Int, skip: Int, images: [GrayImage], colors: [ColorImage], frame: MappingPlan.Frame, done: ([GrayImage], [ColorImage]) -> Void)?
+    private var colorFrames: [MappingPlan.Frame: ColorImage] = [:]
     private var lastCaptured: GrayImage?
     private var color: RGB = .green
     private var copies: [UUID: Int] = [:]
@@ -119,6 +120,7 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         self.color = color
         cancelled = false
         frames = [:]
+        colorFrames = [:]
         lastCaptured = nil
         cameraAtOn = nil
         depthAtOn = nil
@@ -150,10 +152,11 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         hub.whenIdle(since: since) { [weak self] error in
             guard let self, !self.cancelled else { return }
             if let error { self.fail(error); return }
-            let done: (GrayImage?) -> Void = { img in
+            let done: (GrayImage?, ColorImage?) -> Void = { img, col in
                 guard !self.cancelled else { return }
                 guard let img else { self.fail("Fotogramma non catturato"); return }
                 self.frames[frame] = img
+                if let col { self.colorFrames[frame] = col }
                 self.lastCaptured = img
                 self.step(k + 1, name: name)
             }
@@ -161,7 +164,7 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
                 // Robusta: attesa fissa come nelle versioni precedenti.
                 DispatchQueue.main.asyncAfter(deadline: .now() + self.settleDelay) {
                     guard !self.cancelled else { return }
-                    self.grab = (3, 3, [], frame, { imgs in done(GrayImage.average(imgs)) })
+                    self.grab = (3, 3, [], [], frame, { imgs, cols in done(GrayImage.average(imgs), ColorImage.average(cols)) })
                 }
             } else {
                 // Rapida: attesa adattiva. Si guarda la camera finché l'immagine è ferma ed è cambiata
@@ -177,14 +180,14 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Cattura 5 immagini: le prime 2 contro le ultime 3. Accetta se ferme e diverse dal fotogramma
     /// precedente; altrimenti riprova fino alla scadenza (poi accetta comunque, come l'attesa fissa).
-    private func captureSettled(frame: MappingPlan.Frame, previous: GrayImage?, deadline: Date, done: @escaping (GrayImage?) -> Void) {
-        grab = (5, 1, [], frame, { [weak self] imgs in
+    private func captureSettled(frame: MappingPlan.Frame, previous: GrayImage?, deadline: Date, done: @escaping (GrayImage?, ColorImage?) -> Void) {
+        grab = (5, 1, [], [], frame, { [weak self] imgs, cols in
             guard let self, !self.cancelled else { return }
-            guard imgs.count == 5, let a = GrayImage.average(Array(imgs[0..<2])), let b = GrayImage.average(Array(imgs[2..<5])) else { done(nil); return }
+            guard imgs.count == 5, let a = GrayImage.average(Array(imgs[0..<2])), let b = GrayImage.average(Array(imgs[2..<5])) else { done(nil, nil); return }
             let still = GrayImage.relativeChange(a, b) < 0.08
             let changed = previous.map { GrayImage.relativeChange($0, b) > 0.15 } ?? true
             if (still && changed) || Date() > deadline {
-                done(b)
+                done(b, cols.count == 5 ? ColorImage.average(Array(cols[2..<5])) : nil)
             } else {
                 self.captureSettled(frame: frame, previous: previous, deadline: deadline, done: done)
             }
@@ -196,13 +199,14 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         unlockExposure()
         let plan = codebook.plan
         let frames = self.frames
+        let colorFrames = self.colorFrames
         let cam = cameraAtOn
         let depth = depthAtOn
         let moved = Double(simd_distance(firstPosition ?? .zero, lastPosition ?? .zero)) * 100
         let viewIndex = (views.map { $0.id }.max() ?? -1) + 1
         let book = codebook
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let points = MappingDecoder.decode(plan: plan, frames: frames)
+            let points = MappingDecoder.decode(plan: plan, frames: frames, colorFrames: colorFrames)
             var obs: [LEDObservation] = []
             var depthCount = 0
             if let cam, let size = frames[plan.poseFrame].map({ ($0.width, $0.height) }) {
@@ -243,6 +247,7 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
                 self.elapsed = Date().timeIntervalSince(self.startedAt)
                 self.phase = .idle
                 self.frames = [:]
+                self.colorFrames = [:]
                 self.hub.log.add(.event, nil, "Vista \"\(name)\": \(points.count) punti, \(decoded) decodificati, \(depthCount) con profondità, spostamento \(Int(moved)) cm\(accepted ? "" : " — scartata")")
             }
         }
@@ -361,7 +366,13 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         if firstPosition == nil { firstPosition = pos }
         lastPosition = pos
         if g.skip > 0 { g.skip -= 1; grab = g; return }
-        guard let img = luminance(frame.capturedImage) else { grab = nil; g.done([]); return }
+        let img: (image: GrayImage, factor: Double)
+        if codebook.plan.needsColor, let c = colorImage(frame.capturedImage) {
+            g.colors.append(c.image)
+            img = (c.image.gray, c.factor)
+        } else if let l = luminance(frame.capturedImage) {
+            img = l
+        } else { grab = nil; g.done([], []); return }
         g.images.append(img.image)
         if g.frame == codebook.plan.poseFrame && cameraAtOn == nil {
             let k = frame.camera.intrinsics
@@ -372,10 +383,51 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         g.remaining -= 1
         if g.remaining <= 0 {
             grab = nil
-            g.done(g.images)
+            g.done(g.images, g.colors)
         } else {
             grab = g
         }
+    }
+
+    /// Immagine RGB ridotta dall'YCbCr della camera (piano Y + piano CbCr a metà risoluzione, full range).
+    private func colorImage(_ buffer: CVPixelBuffer) -> (image: ColorImage, factor: Double)? {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard CVPixelBufferGetPlaneCount(buffer) >= 2,
+              let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
+              let cBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else { return nil }
+        let w = CVPixelBufferGetWidthOfPlane(buffer, 0), h = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let yRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), cRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+        let cw = CVPixelBufferGetWidthOfPlane(buffer, 1), ch = CVPixelBufferGetHeightOfPlane(buffer, 1)
+        let f = max(1, max(w, h) / analysisLong)
+        let ow = w / f, oh = h / f
+        let yp = yBase.assumingMemoryBound(to: UInt8.self), cp = cBase.assumingMemoryBound(to: UInt8.self)
+        var r = [Float](repeating: 0, count: ow * oh), g = r, b = r
+        let norm = 1 / Float(f * f)
+        let cf = max(1, f / 2)
+        for oy in 0..<oh {
+            for ox in 0..<ow {
+                var acc: Float = 0
+                for dy in 0..<f {
+                    let row = yp + (oy * f + dy) * yRow + ox * f
+                    for dx in 0..<f { acc += Float(row[dx]) }
+                }
+                let yv = acc * norm
+                var cb: Float = 0, cr: Float = 0
+                let cy0 = min(ch - cf, oy * f / 2), cx0 = min(cw - cf, ox * f / 2)
+                for dy in 0..<cf {
+                    let row = cp + (cy0 + dy) * cRow + cx0 * 2
+                    for dx in 0..<cf { cb += Float(row[2 * dx]); cr += Float(row[2 * dx + 1]) }
+                }
+                let cn = 1 / Float(cf * cf)
+                cb = cb * cn - 128; cr = cr * cn - 128
+                let i = oy * ow + ox
+                r[i] = min(255, max(0, yv + 1.402 * cr))
+                g[i] = min(255, max(0, yv - 0.344136 * cb - 0.714136 * cr))
+                b[i] = min(255, max(0, yv + 1.772 * cb))
+            }
+        }
+        return (ColorImage(width: ow, height: oh, r: r, g: g, b: b), Double(f))
     }
 
     /// Piano Y (luminanza) dell'immagine YCbCr, ridotto con media a blocchi.

@@ -45,6 +45,8 @@ Il firmware più vicino analizzato (TR2309) ha buffer da **400 LED** e scrive fu
 - **Attesa adattiva**: invece di 0,6 s fissi si guarda la camera finché l'immagine è ferma ed è cambiata
   rispetto al fotogramma precedente (scadenza come prima se non cambia nulla).
 - Stima nei test: 800 indirizzi da ~47 s a ~18 s per vista; 400 (mezza auto) ancora meno.
+- **Colori** (3.4): come la rapida ma ogni fotogramma acceso è rosso, verde o blu (decodifica con la crominanza
+  della camera): per 800 indirizzi 8 fotogrammi invece di 19. Da provare sull'auto.
 - **Robusta** resta disponibile ed è identica alle versioni precedenti.
 - Non ancora verificata con iPhone e centraline reali.
 

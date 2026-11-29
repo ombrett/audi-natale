@@ -69,7 +69,7 @@ struct Codebook: Equatable {
     func targets(for frame: MappingPlan.Frame, on: RGB) -> [UUID: [RGB]] {
         var out: [UUID: [RGB]] = [:]
         for e in entries {
-            out[e.controller] = (0..<e.count).map { plan.isOn(index: e.offset + $0, in: frame) ? on : .black }
+            out[e.controller] = (0..<e.count).map { plan.color(index: e.offset + $0, in: frame, on: on) }
         }
         return out
     }
