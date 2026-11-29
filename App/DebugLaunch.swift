@@ -305,9 +305,10 @@ final class SelfTest {
             aligned.alignment = r.alignment
             var err = 0.0
             for led in aligned.leds where led.key.pixel < 188 || led.key.controller != aligned.leds.last?.key.controller {
-                if let d = design.leds.first(where: { $0.key == led.key && simd_distance(design.carPosition($0), aligned.carPosition(led)) < 0.5 }) {
-                    err = max(err, simd_distance(design.carPosition(d), aligned.carPosition(led)))
-                } else { err = max(err, 9) }
+                // Distanza dalla copia di progetto più vicina dello stesso indirizzo (le due copie della Y possono
+                // stare a meno di 50 cm: prendere la prima trovata misurerebbe la copia sbagliata).
+                let d = design.leds.filter { $0.key == led.key }.map { simd_distance(design.carPosition($0), aligned.carPosition(led)) }.min() ?? 9
+                err = max(err, d)
             }
             report("half_car_surface_fit", r.isGood && err < 0.05 && r.outliers.count >= 12,
                    String(format: "%@ · errore max %.1f cm · %.1f s", r.summary, err * 100, Date().timeIntervalSince(t0)))
