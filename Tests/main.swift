@@ -1129,6 +1129,36 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
             check(err < 0.05 && f3.isGood, "metà auto: progetto impreciso non tira fuori dalla carrozzeria", String(format: "errore max %.1f cm", err * 100))
         } else { check(false, "metà auto: progetto impreciso") }
     }
+    // Scansione reale: rumore di profondità, LED 1,5 cm sopra la carrozzeria, 10% di codici sbagliati sparsi
+    // fino a 4 m e 15% di riflessi specchiati sotto il pavimento (garage lucido). Prima finiva a 2 m dall'auto.
+    do {
+        var rr = LCG(s: 7)
+        func gauss() -> Double { Double(rr.next() + rr.next() + rr.next() + rr.next() - 2) * 1.73 }
+        let real = lay.points.filter { $0.controller == 0 || $0.controller == 2 }.map { $0.position }
+        var car = real.map { $0 + SIMD3(0.015 * gauss(), 0.015 + 0.015 * gauss(), 0.015 * gauss()) }
+        for i in 0..<(real.count / 10) {
+            let p = real[(i * 37) % real.count]
+            car.append(p + SIMD3(Double(rr.next() * 8 - 4), Double(rr.next() * 2.4 - 1.2), Double(rr.next() * 8 - 4)))
+        }
+        for i in 0..<(real.count * 15 / 100) { let p = real[(i * 53 + 5) % real.count]; car.append(SIMD3(p.x, -p.y, p.z)) }
+        let pose = CarAlignment(yaw: 2.4, offset: SIMD3(1.7, -1.1, -2.3), scale: 1)
+        func w3(_ p: SIMD3<Double>) -> SIMD3<Double> {
+            let c = cos(pose.yaw), s = sin(pose.yaw)
+            return SIMD3(c * p.x - s * p.z, p.y, s * p.x + c * p.z) + pose.offset
+        }
+        let scanR = car.map(w3)
+        let t2 = Date()
+        if let f = SurfaceFit.fit(scan: scanR, surface: grid) {
+            let errs = real.indices.map { simd_distance(f.alignment.toCar(scanR[$0]), real[$0]) }.sorted()
+            let medErr = errs[errs.count / 2]
+            check(medErr < 0.06 && f.isGood, "scansione reale: riflessi e codici sbagliati non spostano l'allineamento",
+                  String(format: "errore mediano %.1f cm · %@ · %.1f s", medErr * 100, f.summary, Date().timeIntervalSince(t2)))
+            let auto = AutoAlign.fit(scanR)
+            let cFit = SurfaceFit.surfaceCost(scanR.map { f.alignment.toCar($0) }, grid)
+            let cAuto = SurfaceFit.surfaceCost(scanR.map { auto.toCar($0) }, grid)
+            check(cFit < cAuto, "scansione reale: si sceglie l'allineamento che sta sulla carrozzeria", String(format: "carrozzeria %.1f cm, per forma %.1f cm", cFit * 100, cAuto * 100))
+        } else { check(false, "scansione reale: allineamento") }
+    }
     // Solo il cofano: superficie quasi piatta, deve comunque finire sul cofano e non sul tetto.
     let hood = lay.points.filter { $0.zone == "cofano" }.map { $0.position }
     if let fitHood = SurfaceFit.fit(scan: hood.map(toWorld), surface: grid) {

@@ -276,26 +276,29 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         let leds = reconstructed.map { PhysicalLED(key: $0.key, world: $0.position, confidence: $0.confidence, views: $0.views) }
         var map = CarMap(name: name, leds: leds)
         map.alignment = AutoAlign.fit(leds.map { $0.world })
-        // Con il layout di progetto gli stessi pixel hanno una posizione prevista: allineamento esatto, verso compreso.
-        var aligned = false
+        // Si provano tutti gli allineamenti e si tiene quello che appoggia meglio i LED sulla carrozzeria
+        // (prima il progetto vinceva sempre se "buono", e se l'appoggio falliva restava quello per forma).
+        let world = leds.map { $0.world }
+        let grid = CarSurface.shared.grid(CarSurface.modelURL)
+        func cost(_ a: CarAlignment) -> Double {
+            guard let grid else { return 0.15 }
+            return SurfaceFit.surfaceCost(world.map { a.toCar($0) }, grid)
+        }
+        var candidates: [(alignment: CarAlignment, info: String, cost: Double)] = [
+            (map.alignment, "Allineamento per forma: controlla davanti/dietro con \"Allinea al modello\".", cost(map.alignment))
+        ]
         if let fit = ProjectLayout.register(map, controllers: hub.controllers), fit.isGood {
-            map.alignment = fit.alignment
-            map.alignmentInfo = "Allineata al progetto automaticamente: " + fit.summary
-            aligned = true
+            candidates.append((fit.alignment, "Allineata al progetto automaticamente: " + fit.summary, cost(fit.alignment)))
         }
-        // Montaggio diverso dal progetto o auto montata solo in parte: si appoggiano i LED sulla carrozzeria.
-        if !aligned, let grid = CarSurface.shared.grid(CarSurface.modelURL), let s = SurfaceFit.fit(scan: leds.map { $0.world }, surface: grid,
-                                                                                                                         prior: ProjectLayout.designPoints(controllers: hub.controllers).flatMap { SurfaceFit.designPrior(keys: leds.map { $0.key }, design: $0) }) {
-            if s.isGood {
-                map.alignment = s.alignment
-                map.alignmentInfo = "Allineata alla carrozzeria: " + s.summary
-                aligned = true
-            } else {
-                map.alignmentInfo = "Allineamento alla carrozzeria incerto (" + s.summary + "): controlla con \"Allinea al modello\"."
-            }
+        if let grid, let s = SurfaceFit.fit(scan: world, surface: grid,
+                                            prior: ProjectLayout.designPoints(controllers: hub.controllers).flatMap { SurfaceFit.designPrior(keys: leds.map { $0.key }, design: $0) }) {
+            let info = s.isGood ? "Allineata alla carrozzeria: " + s.summary
+                                : "Allineata alla carrozzeria, da controllare (" + s.summary + "): verifica con \"Allinea al modello\"."
+            candidates.append((s.alignment, info, cost(s.alignment)))
         }
-        if !aligned && map.alignmentInfo == nil {
-            map.alignmentInfo = "Allineamento per forma: controlla davanti/dietro con \"Allinea al modello\"."
+        if let best = candidates.min(by: { $0.cost < $1.cost }) {
+            map.alignment = best.alignment
+            map.alignmentInfo = best.info
         }
         map.observations = observations
         map.viewCount = views.filter { $0.accepted }.count

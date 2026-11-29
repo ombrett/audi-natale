@@ -51,6 +51,19 @@ enum SurfaceFit {
         }
     }
 
+    /// Mediana per asse (robusta ai punti lontani).
+    static func median3(_ pts: [SIMD3<Double>]) -> SIMD3<Double> {
+        guard !pts.isEmpty else { return .zero }
+        func m(_ v: [Double]) -> Double { let s = v.sorted(); return s[s.count / 2] }
+        return SIMD3(m(pts.map { $0.x }), m(pts.map { $0.y }), m(pts.map { $0.z }))
+    }
+
+    /// Quanto una mappa già allineata sta sulla carrozzeria: media delle distanze limitate a 15 cm (più basso = meglio).
+    static func surfaceCost(_ carPoints: [SIMD3<Double>], _ s: Surface) -> Double {
+        guard !carPoints.isEmpty else { return 0.15 }
+        return carPoints.reduce(0) { $0 + (s.fine.nearest($1, maxDistance: 0.15)?.distance ?? 0.15) } / Double(carPoints.count)
+    }
+
     static func voxel(_ points: [SIMD3<Double>], _ size: Double) -> [SIMD3<Double>] {
         var seen = Set<SIMD3<Int32>>()
         var out: [SIMD3<Double>] = []
@@ -87,7 +100,7 @@ enum SurfaceFit {
         var median: Double          // m, distanza mediana dalla carrozzeria
         var inlierRatio: Double     // quota di punti entro `onSurface`
         var outliers: [Int]         // indici dei punti lontani dalla carrozzeria
-        var isGood: Bool { inlierRatio >= 0.6 && median <= 0.035 }
+        var isGood: Bool { inlierRatio >= 0.5 && median <= 0.04 }
 
         var summary: String {
             String(format: "%.0f%% dei punti sulla carrozzeria · distanza mediana %.1f cm · %d punti lontani", inlierRatio * 100, median * 100, outliers.count)
@@ -164,16 +177,21 @@ enum SurfaceFit {
 
     /// Allinea i punti della scansione (mondo AR) alla superficie dell'auto.
     static func fit(scan: [SIMD3<Double>], surface: Surface, prior: [[SIMD3<Double>]]? = nil,
-                    carCenters: [SIMD3<Double>] = [SIMD3(-1.2, 0.8, 0), SIMD3(0, 0.8, 0), SIMD3(1.2, 0.8, 0), SIMD3(0, 1.25, 0)]) -> Result? {
+                    carCenters: [SIMD3<Double>] = [-1.5, -0.75, 0, 0.75, 1.5].flatMap { x in [0.6, 1.1].map { SIMD3(x, $0, 0) } }) -> Result? {
         guard scan.count >= 8, surface.count > 0 else { return nil }
-        // 1) Molte partenze (rotazione ogni 30°, quattro posizioni) su un sottoinsieme.
-        let stride = max(1, scan.count / 250)
-        let coarse = Array(Swift.stride(from: 0, to: scan.count, by: stride))
+        // 0) Punti lontani (riflessi sul pavimento, codici sbagliati a metri di distanza) fuori dalle partenze:
+        //    mediana invece della media e solo i punti entro 3 m da essa.
+        let med = median3(scan)
+        var near = scan.indices.filter { simd_distance(scan[$0], med) < 3.0 }
+        if near.count < 8 { near = Array(scan.indices) }
+        // 1) Molte partenze (rotazione ogni 20°, dieci posizioni) su un sottoinsieme.
+        let stride = max(1, near.count / 250)
+        let coarse = Swift.stride(from: 0, to: near.count, by: stride).map { near[$0] }
         let all = Array(scan.indices)
         let prior = prior.flatMap { $0.count == scan.count ? $0 : nil }
-        let centroid = coarse.reduce(SIMD3<Double>.zero) { $0 + scan[$1] } / Double(coarse.count)
+        let centroid = median3(coarse.map { scan[$0] })
         var best: (phi: Double, t: SIMD3<Double>, cost: Double)?
-        for deg in Swift.stride(from: 0.0, to: 360.0, by: 30.0) {
+        for deg in Swift.stride(from: 0.0, to: 360.0, by: 20.0) {
             let phi = deg * .pi / 180
             for c in carCenters {
                 let r = icp(coarse, scan, surface, phi: phi, t: c - rot(phi, centroid), iterations: 14, scheduled: true, keep: 0.8, prior: prior)

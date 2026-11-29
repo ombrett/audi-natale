@@ -39,6 +39,8 @@ struct Studio3DView: View {
     @State private var regFit: LayoutRegistration.Fit?
     @State private var showMissing = DebugLaunch.has("-ALSShowMissing")
     @State private var offSurface: [UUID] = []
+    @State private var aligningNow = false
+    @State private var alignNote: String?
     @State private var offKey = ""
     @State private var surfaceRunning = false
 
@@ -326,6 +328,15 @@ struct Studio3DView: View {
                 if m.isMeasured {
                     if surfaceRunning {
                         HStack { ProgressView(); Text("Controllo dei punti sulla carrozzeria…").font(.caption) }
+                    } else if aligningNow {
+                        HStack { ProgressView(); Text("Appoggio i LED sulla carrozzeria…").font(.caption) }
+                    } else if offSurface.count * 10 > m.leds.count * 3 {
+                        // Più del 30% fuori: non sono riflessi, è la mappa intera che non è appoggiata sull'auto.
+                        Text("La mappa non è appoggiata sulla carrozzeria (\(offSurface.count) punti su \(m.leds.count) fuori). La forma va bene: va solo spostata sull'auto.")
+                            .font(.caption).foregroundStyle(Theme.warning)
+                        Button { alignNow(m) } label: { Label("Allinea alla carrozzeria ora", systemImage: "car.side") }
+                            .buttonStyle(AccentButtonStyle())
+                        if let alignNote { Text(alignNote).font(.caption2).foregroundStyle(Theme.textSecondary) }
                     } else if !offSurface.isEmpty {
                         Text("\(offSurface.count) punti lontani dalla carrozzeria (es. strisce non ancora attaccate o riflessi). Non vengono cancellati: puoi crearne una copia pulita.")
                             .font(.caption).foregroundStyle(Theme.warning)
@@ -425,6 +436,23 @@ struct Studio3DView: View {
         offKey = key
         surfaceRunning = true
         CarSurface.shared.offSurface(m) { ids in surfaceRunning = false; offSurface = ids }
+    }
+
+    /// Appoggia la mappa attiva sulla carrozzeria e la salva (stessa mappa, cambia solo l'allineamento).
+    private func alignNow(_ m: CarMap) {
+        aligningNow = true
+        alignNote = nil
+        CarSurface.shared.fit(m, controllers: hub.controllers) { r in
+            aligningNow = false
+            guard let r, var cur = carMaps.maps.first(where: { $0.id == m.id }) else { alignNote = "Modello 3D non disponibile o troppi pochi punti."; return }
+            cur.alignment = r.alignment
+            cur.alignmentInfo = (r.isGood ? "Allineata alla carrozzeria: " : "Allineata alla carrozzeria, da controllare: ") + r.summary
+            carMaps.save(cur)
+            player.setMap(cur)
+            alignNote = cur.alignmentInfo
+            offKey = ""
+            refreshSurface()
+        }
     }
 
     private func cleanCopy(_ m: CarMap) {

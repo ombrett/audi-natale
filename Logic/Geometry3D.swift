@@ -150,8 +150,13 @@ struct CarAlignment: Codable, Equatable {
 
 enum AutoAlign {
     /// Asse principale dei LED in pianta → asse x dell'auto; base dei LED a y = groundClearance.
-    static func fit(_ points: [SIMD3<Double>], groundClearance: Double = 0.25) -> CarAlignment {
-        guard points.count >= 3 else { return CarAlignment() }
+    static func fit(_ all: [SIMD3<Double>], groundClearance: Double = 0.25) -> CarAlignment {
+        guard all.count >= 3 else { return CarAlignment() }
+        // Robusto ai punti lontani e ai riflessi sotto il pavimento: mediana, punti entro 3 m, base al 5° percentile.
+        func med(_ v: [Double]) -> Double { let s = v.sorted(); return s[s.count / 2] }
+        let m = SIMD3(med(all.map { $0.x }), med(all.map { $0.y }), med(all.map { $0.z }))
+        var points = all.filter { simd_distance($0, m) < 3 }
+        if points.count < 3 { points = all }
         let n = Double(points.count)
         let cx = points.reduce(0) { $0 + $1.x } / n
         let cz = points.reduce(0) { $0 + $1.z } / n
@@ -161,12 +166,12 @@ enum AutoAlign {
             sxx += dx * dx; szz += dz * dz; sxz += dx * dz
         }
         let theta = 0.5 * atan2(2 * sxz, sxx - szz)   // direzione di massima varianza
-        let minY = points.map { $0.y }.min() ?? 0
+        let ys = points.map { $0.y }.sorted()
+        let minY = ys[min(ys.count - 1, ys.count / 20)]
         return CarAlignment(yaw: theta, offset: SIMD3(cx, minY - groundClearance, cz), scale: 1)
     }
 }
 
-/// Zone della carrozzeria nel sistema dell'auto.
 enum CarZone: String, Codable, CaseIterable, Identifiable {
     case all, front, rear, left, right, roof
     var id: String { rawValue }
