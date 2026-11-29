@@ -246,7 +246,8 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
             aligned = true
         }
         // Montaggio diverso dal progetto o auto montata solo in parte: si appoggiano i LED sulla carrozzeria.
-        if !aligned, let grid = CarSurface.shared.grid(CarSurface.modelURL), let s = SurfaceFit.fit(scan: leds.map { $0.world }, surface: grid) {
+        if !aligned, let grid = CarSurface.shared.grid(CarSurface.modelURL), let s = SurfaceFit.fit(scan: leds.map { $0.world }, surface: grid,
+                                                                                                                         prior: ProjectLayout.designPoints(controllers: hub.controllers).flatMap { SurfaceFit.designPrior(keys: leds.map { $0.key }, design: $0) }) {
             if s.isGood {
                 map.alignment = s.alignment
                 map.alignmentInfo = "Allineata alla carrozzeria: " + s.summary

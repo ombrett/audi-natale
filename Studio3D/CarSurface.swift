@@ -32,11 +32,12 @@ final class CarSurface {
     }
 
     /// Allinea in background e restituisce sul thread principale.
-    func fit(_ map: CarMap, completion: @escaping (SurfaceFit.Result?) -> Void) {
+    func fit(_ map: CarMap, controllers: [ControllerConfig] = [], completion: @escaping (SurfaceFit.Result?) -> Void) {
         let world = map.leds.map { $0.world }
+        let prior = ProjectLayout.designPoints(controllers: controllers).flatMap { SurfaceFit.designPrior(keys: map.leds.map { $0.key }, design: $0) }
         let url = Self.modelURL
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = self.grid(url).flatMap { SurfaceFit.fit(scan: world, surface: $0) }
+            let r = self.grid(url).flatMap { SurfaceFit.fit(scan: world, surface: $0, prior: prior) }
             DispatchQueue.main.async { completion(r) }
         }
     }

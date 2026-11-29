@@ -557,7 +557,7 @@ struct AlignmentSheet: View {
                         guard let m = carMaps.active else { return }
                         fitting = true
                         surfaceNote = "Calcolo…"
-                        CarSurface.shared.fit(m) { r in
+                        CarSurface.shared.fit(m, controllers: hub.controllers) { r in
                             fitting = false
                             guard let r else { surfaceNote = "Modello 3D non disponibile o troppi pochi punti."; return }
                             a = r.alignment

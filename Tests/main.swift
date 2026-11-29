@@ -985,6 +985,35 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
               String(format: "errore max %.1f cm · %@ · %.1f s", err * 100, fit.summary, Date().timeIntervalSince(t0)))
         check(flagged >= 14 && fit.outliers.count <= flagged + 20, "metà auto: punti fuori dalla carrozzeria segnalati", "\(flagged)/15, totali \(fit.outliers.count)")
     } else { check(false, "metà auto: allineamento") }
+    // Seconda posa (come l'autotest nell'app): con il progetto come riferimento debole la fiancata
+    // non può scivolare o girarsi di 180° pur restando "sulla carrozzeria".
+    do {
+        let pose = CarAlignment(yaw: 2.4, offset: SIMD3(1.7, -1.1, -2.3), scale: 1)
+        func w2(_ p: SIMD3<Double>) -> SIMD3<Double> {
+            let c = cos(pose.yaw), s = sin(pose.yaw)
+            return SIMD3(c * p.x - s * p.z, p.y, s * p.x + c * p.z) + pose.offset
+        }
+        let frontPts = lay.points.filter { $0.controller == 1 || $0.controller == 2 }
+        let keys = frontPts.map { LEDKey(controller: halfCtrls[$0.controller].id, pixel: $0.pixel) }
+            + (0..<12).map { LEDKey(controller: halfCtrls[2].id, pixel: 199 - $0) }
+        let scan2 = frontPts.map { w2($0.position) } + (0..<12).map { w2(SIMD3(2.9 + 0.03 * Double($0), 0.02, 1.7)) }
+        let design = lay.points.compactMap { p -> EffectPoint? in
+            halfCtrls.indices.contains(p.controller) ? EffectPoint(key: LEDKey(controller: halfCtrls[p.controller].id, pixel: p.pixel), position: p.position) : nil
+        }
+        let prior = SurfaceFit.designPrior(keys: keys, design: design)
+        let t1 = Date()
+        if let f2 = SurfaceFit.fit(scan: scan2, surface: grid, prior: prior) {
+            let err = frontPts.indices.map { simd_distance(f2.alignment.toCar(scan2[$0]), frontPts[$0].position) }.max() ?? 1
+            check(err < 0.04 && f2.isGood && f2.outliers.count >= 12, "metà auto: seconda posa con il progetto come riferimento",
+                  String(format: "errore max %.1f cm · %@ · %.1f s", err * 100, f2.summary, Date().timeIntervalSince(t1)))
+        } else { check(false, "metà auto: seconda posa") }
+        // Montaggio spostato di 12 cm rispetto al progetto: deve vincere comunque la carrozzeria.
+        let shifted = design.map { EffectPoint(key: $0.key, position: $0.position + SIMD3(0.12, 0, 0)) }
+        if let f3 = SurfaceFit.fit(scan: scan2, surface: grid, prior: SurfaceFit.designPrior(keys: keys, design: shifted)) {
+            let err = frontPts.indices.map { simd_distance(f3.alignment.toCar(scan2[$0]), frontPts[$0].position) }.max() ?? 1
+            check(err < 0.05 && f3.isGood, "metà auto: progetto impreciso non tira fuori dalla carrozzeria", String(format: "errore max %.1f cm", err * 100))
+        } else { check(false, "metà auto: progetto impreciso") }
+    }
     // Solo il cofano: superficie quasi piatta, deve comunque finire sul cofano e non sul tetto.
     let hood = lay.points.filter { $0.zone == "cofano" }.map { $0.position }
     if let fitHood = SurfaceFit.fit(scan: hood.map(toWorld), surface: grid) {

@@ -49,7 +49,7 @@ enum DebugLaunch {
             carMaps.activeID = m.id
         }
         if has("-ALSAlignSurface"), let m = carMaps.active {
-            CarSurface.shared.fit(m) { r in
+            CarSurface.shared.fit(m, controllers: hub.controllers) { r in
                 guard let r, var cur = carMaps.active else { return }
                 cur.alignment = r.alignment
                 cur.alignmentInfo = "Allineata alla carrozzeria: " + r.summary
@@ -299,7 +299,7 @@ final class SelfTest {
         guard let design = carMaps.maps.first(where: { $0.isDesign }) else { report("half_car_surface_fit", false, "nessun layout"); return finish() }
         let half = DebugLaunch.halfScan(from: design, controllers: hub.controllers)
         let t0 = Date()
-        CarSurface.shared.fit(half) { [self] r in
+        CarSurface.shared.fit(half, controllers: hub.controllers) { [self] r in
             guard let r else { report("half_car_surface_fit", false, "nessun risultato"); return finish() }
             var aligned = half
             aligned.alignment = r.alignment
