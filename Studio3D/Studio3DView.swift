@@ -52,7 +52,7 @@ struct Studio3DView: View {
             .min { simd_distance(m.carPosition($0), p) < simd_distance(m.carPosition($1), p) }?.id
     }
 
-    var body: some View {
+    private func sceneContent() -> (CarSceneContent, [UUID]) {
         var built = SceneContentBuilder.build(map: map, colors: player.colors, coloring: zoneMode ? .zone : coloring, filter: filter,
                                               controllers: player.effectiveControllers, selected: zoneMode ? nil : selectedID,
                                               twin: zoneMode ? nil : twinID,
@@ -64,6 +64,11 @@ struct Studio3DView: View {
                 built.0.colors.append(SIMD4<Float>(0.22, 0.23, 0.25, 1))
             }
         }
+        return built
+    }
+
+    var body: some View {
+        let built = sceneContent()
         ScrollView {
             VStack(spacing: 14) {
                 Card {
