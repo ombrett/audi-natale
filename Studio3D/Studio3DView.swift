@@ -37,6 +37,10 @@ struct Studio3DView: View {
 
     @State private var regKey = ""
     @State private var regFit: LayoutRegistration.Fit?
+    @State private var showMissing = DebugLaunch.has("-ALSShowMissing")
+    @State private var offSurface: [UUID] = []
+    @State private var offKey = ""
+    @State private var surfaceRunning = false
 
     private var map: CarMap? { carMaps.active }
 
@@ -49,10 +53,17 @@ struct Studio3DView: View {
     }
 
     var body: some View {
-        let built = SceneContentBuilder.build(map: map, colors: player.colors, coloring: zoneMode ? .zone : coloring, filter: filter,
+        var built = SceneContentBuilder.build(map: map, colors: player.colors, coloring: zoneMode ? .zone : coloring, filter: filter,
                                               controllers: player.effectiveControllers, selected: zoneMode ? nil : selectedID,
                                               twin: zoneMode ? nil : twinID,
                                               highlightIDs: zoneMode ? zoneSel : [], zones: zoneCache, model: model)
+        if showMissing, let m = map, let design = ProjectLayout.bundled?.points {
+            // Parti non ancora mappate: posizioni di progetto in grigio tenue (non selezionabili).
+            for p in MapCoverage.missingDesignPoints(m, controllers: player.effectiveControllers, design: design) {
+                built.0.points.append(SIMD3<Float>(Float(p.x), Float(p.y), Float(p.z)))
+                built.0.colors.append(SIMD4<Float>(0.22, 0.23, 0.25, 1))
+            }
+        }
         ScrollView {
             VStack(spacing: 14) {
                 Card {
@@ -167,14 +178,15 @@ struct Studio3DView: View {
         .sheet(isPresented: $showAlign) { AlignmentSheet() }
         .sheet(item: $shareItem) { ActivityView(items: [$0.url]) }
         .onAppear {
-            player.setMap(map); refreshZones(); refreshRegistration()
+            player.setMap(map); refreshZones(); refreshRegistration(); refreshSurface()
             if DebugLaunch.has("-ALSZoneMode"), !zoneMode, let m = map {
                 zoneMode = true
                 let list = player.effectiveControllers
                 if list.count > 1 { zoneSel = Set(m.leds.filter { $0.key.controller == list[1].id && $0.branch != "right" && (50...57).contains($0.key.pixel) }.map { $0.id }) }
             }
         }
-        .onChange(of: carMaps.maps.map { $0.alignment.yaw }) { _ in refreshRegistration() }
+        .onChange(of: carMaps.maps.map { $0.alignment.yaw }) { _ in refreshRegistration(); refreshSurface() }
+        .onChange(of: carMaps.activeID) { _ in refreshSurface() }
         .onChange(of: carMaps.activeID) { _ in zoneSel = []; refreshZones() }
     }
 
@@ -281,7 +293,40 @@ struct Studio3DView: View {
                 info("LED fisici", "\(m.leds.count)")
                 info("Pixel coperti", "\(cov.found) / \(cov.total)")
                 if let note = m.alignmentInfo { Text(note).font(.caption).foregroundStyle(Theme.textSecondary) }
+                if let cov = coverage(m) {
+                    Hairline()
+                    HStack {
+                        Text("Copertura").font(.subheadline)
+                        Spacer()
+                        Text("\(cov.mappedAddresses)/\(cov.totalAddresses) indirizzi").font(Theme.mono)
+                    }
+                    HStack(spacing: 0) {
+                        ForEach(cov.controllers, id: \.letter) { r in
+                            VStack(spacing: 2) {
+                                Text(r.letter).font(Theme.monoBody.weight(.semibold)).foregroundStyle(r.mapped > 0 ? Theme.accent : Theme.textSecondary)
+                                Text("\(r.mapped)/\(r.total)").font(Theme.monoSmall).foregroundStyle(Theme.textSecondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                    if !cov.zones.isEmpty {
+                        let done = cov.zones.filter { $0.value.mapped > 0 }.keys.sorted { $0.order < $1.order }.map { $0.label }
+                        Text(done.isEmpty ? "Nessuna zona del progetto ancora mappata." : "Zone mappate: " + done.joined(separator: ", "))
+                            .font(.caption).foregroundStyle(Theme.textSecondary)
+                    }
+                    Toggle("Mostra in grigio le parti non ancora mappate", isOn: $showMissing)
+                        .font(.subheadline)
+                        .accessibilityIdentifier("show-missing")
+                }
                 if m.isMeasured {
+                    if surfaceRunning {
+                        HStack { ProgressView(); Text("Controllo dei punti sulla carrozzeria…").font(.caption) }
+                    } else if !offSurface.isEmpty {
+                        Text("\(offSurface.count) punti lontani dalla carrozzeria (es. strisce non ancora attaccate o riflessi). Non vengono cancellati: puoi crearne una copia pulita.")
+                            .font(.caption).foregroundStyle(Theme.warning)
+                        Button("Crea copia senza i punti lontani") { cleanCopy(m) }
+                            .buttonStyle(AccentButtonStyle(filled: false))
+                    }
                     if let fit = regFit {
                         info("Confronto col progetto", "\(fit.used)/\(fit.total) corrispondenze")
                         info("Scarto medio", String(format: "%.1f cm", fit.rms * 100))
@@ -356,6 +401,36 @@ struct Studio3DView: View {
         let m = DemoLayout.make(controllers: hub.controllers)
         carMaps.save(m)
         player.setMap(m)
+    }
+
+    @State private var covCache: (key: String, value: MapCoverage)?
+
+    private func coverage(_ m: CarMap) -> MapCoverage? {
+        let key = "\(m.id)-\(m.leds.count)-\(player.effectiveControllers.count)"
+        if let c = covCache, c.key == key { return c.value }
+        let v = MapCoverage.compute(m, controllers: player.effectiveControllers, design: ProjectLayout.bundled?.points)
+        DispatchQueue.main.async { covCache = (key, v) }
+        return v
+    }
+
+    private func refreshSurface() {
+        guard let m = map, m.isMeasured else { offSurface = []; offKey = ""; return }
+        let key = "\(m.id)-\(m.leds.count)-\(m.alignment.yaw)-\(m.alignment.offset.x)"
+        guard key != offKey else { return }
+        offKey = key
+        surfaceRunning = true
+        CarSurface.shared.offSurface(m) { ids in surfaceRunning = false; offSurface = ids }
+    }
+
+    private func cleanCopy(_ m: CarMap) {
+        let drop = Set(offSurface)
+        var copy = CarMap(name: m.name + " (solo carrozzeria)", leds: m.leds.filter { !drop.contains($0.id) })
+        copy.alignment = m.alignment
+        copy.alignmentInfo = "Copia senza \(drop.count) punti lontani dalla carrozzeria."
+        copy.observations = m.observations
+        copy.viewCount = m.viewCount
+        carMaps.save(copy)
+        carMaps.activeID = copy.id
     }
 
     private func refreshRegistration() {
@@ -466,10 +541,31 @@ struct AlignmentSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var a = CarAlignment()
     @State private var fitNote: String?
+    @State private var surfaceNote: String?
+    @State private var fitting = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button {
+                        guard let m = carMaps.active else { return }
+                        fitting = true
+                        surfaceNote = "Calcolo…"
+                        CarSurface.shared.fit(m) { r in
+                            fitting = false
+                            guard let r else { surfaceNote = "Modello 3D non disponibile o troppi pochi punti."; return }
+                            a = r.alignment
+                            surfaceNote = (r.isGood ? "" : "Attenzione, poco affidabile: ") + r.summary + ". Premi Salva per applicarlo."
+                        }
+                    } label: {
+                        HStack { Text("Allinea alla carrozzeria"); if fitting { Spacer(); ProgressView() } }
+                    }
+                    .disabled(fitting)
+                    .accessibilityIdentifier("align-surface")
+                } footer: {
+                    Text(surfaceNote ?? "Appoggia i LED scansionati sulla superficie del modello 3D. Funziona anche con l'auto montata solo in parte e con un montaggio diverso dal progetto; i punti lontani dalla carrozzeria (strisce non ancora attaccate) non spostano il risultato.")
+                }
                 Section {
                     Button("Allinea al progetto (usa gli indirizzi dei LED)") {
                         guard let m = carMaps.active, let fit = ProjectLayout.register(m, controllers: hub.controllers) else {

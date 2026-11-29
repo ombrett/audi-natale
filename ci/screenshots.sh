@@ -54,4 +54,7 @@ shot 08-mappa3d-scansione-parziale 10 -ALSScreen map3D -ALSPartialScan
 shot 09-preset-adaptive-y 240 -ALSScreen studio -ALSSerpentineScan -ALSAnalyzeY -ALSPresetPicker -ALSPlay ice_scan
 shot 10-inspector-gemelli 10 -ALSScreen studio -ALSPlay ice_scan -ALSSelect B:57:left
 shot 11-mappa3d-gemelli 10 -ALSScreen map3D
+# Auto montata a metà: scansione non allineata, poi allineata alla carrozzeria con le parti mancanti in grigio.
+shot 12-meta-auto-non-allineata 9 -ALSScreen map3D -ALSHalfScan
+shot 13-meta-auto-allineata 14 -ALSScreen map3D -ALSAlignSurface -ALSShowMissing
 ls -la "$OUT"

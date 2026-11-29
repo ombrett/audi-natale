@@ -1,4 +1,5 @@
 import SwiftUI
+import simd
 
 /// Avvio guidato per simulatore e screenshot (solo con argomenti -ALS…; nessun effetto nell'uso normale).
 ///  -ALSSeedDemo            carica il layout di progetto se non c'è una mappa (centraline A–D da associare)
@@ -12,6 +13,9 @@ import SwiftUI
 ///  -ALSSerpentineScan      "scansione" con gemelli non speculari (serpentina): copie di ramo destro rimescolate
 ///  -ALSAnalyzeY            avvia l'analisi Adaptive Y sulla mappa attiva
 ///  -ALSPresetPicker        apre l'elenco dei preset (punteggi Y) dopo l'analisi
+///  -ALSHalfScan            "scansione" della sola metà anteriore (B e C), nel sistema AR e non allineata
+///  -ALSAlignSurface        allinea la mappa attiva alla carrozzeria e la salva
+///  -ALSShowMissing         Mappa 3D con le parti non mappate in grigio
 enum DebugLaunch {
     private static var done = false
     static let args = ProcessInfo.processInfo.arguments
@@ -38,6 +42,20 @@ enum DebugLaunch {
             let m = serpentineScan(from: design)
             carMaps.save(m)
             carMaps.activeID = m.id
+        }
+        if has("-ALSHalfScan"), let design = carMaps.maps.first(where: { $0.isDesign }) {
+            let m = halfScan(from: design, controllers: hub.controllers)
+            carMaps.save(m)
+            carMaps.activeID = m.id
+        }
+        if has("-ALSAlignSurface"), let m = carMaps.active {
+            CarSurface.shared.fit(m) { r in
+                guard let r, var cur = carMaps.active else { return }
+                cur.alignment = r.alignment
+                cur.alignmentInfo = "Allineata alla carrozzeria: " + r.summary
+                carMaps.save(cur)
+                player.setMap(cur)
+            }
         }
         player.setMap(carMaps.active)
         if has("-ALSAnalyzeY"), let e = player.adaptive { adaptiveY.analyzeAll(e) }
@@ -73,6 +91,24 @@ enum DebugLaunch {
             }
         }
         return copies.first
+    }
+
+    /// Metà anteriore montata (centraline B e C), coordinate come uscirebbero da ARKit: ruotata e spostata,
+    /// senza allineamento. Più 12 LED di una striscia arrotolata per terra.
+    static func halfScan(from design: CarMap, controllers: [ControllerConfig]) -> CarMap {
+        let list = controllers.sorted { $0.order < $1.order }
+        let keep = Set(list.indices.filter { $0 == 1 || $0 == 2 }.map { list[$0].id })
+        let yaw = 2.4, off = SIMD3<Double>(1.7, -1.1, -2.3)
+        func world(_ p: SIMD3<Double>) -> SIMD3<Double> {
+            SIMD3(cos(yaw) * p.x - sin(yaw) * p.z, p.y, sin(yaw) * p.x + cos(yaw) * p.z) + off
+        }
+        var leds = design.leds.filter { keep.contains($0.key.controller) }.map {
+            PhysicalLED(key: $0.key, world: world(design.carPosition($0)), confidence: 0.9, views: 3)
+        }
+        if let c = list.indices.contains(2) ? list[2].id : nil {
+            for i in 0..<12 { leds.append(PhysicalLED(key: LEDKey(controller: c, pixel: 199 - i), world: world(SIMD3(2.9 + 0.03 * Double(i), 0.02, 1.7)), confidence: 0.6, views: 1)) }
+        }
+        return CarMap(name: "Metà anteriore di prova", leds: leds)
     }
 
     /// Montaggio a serpentina di prova: la copia di ramo destro di ogni indirizzo prende la posizione di
@@ -254,6 +290,27 @@ final class SelfTest {
             carMaps.activeID = previous
             player.setMap(carMaps.active)
             player.resume()
+            halfCarCheck()
+        }
+    }
+
+    // 5) Auto montata a metà: la scansione non allineata finisce sulla carrozzeria giusta.
+    private func halfCarCheck() {
+        guard let design = carMaps.maps.first(where: { $0.isDesign }) else { report("half_car_surface_fit", false, "nessun layout"); return finish() }
+        let half = DebugLaunch.halfScan(from: design, controllers: hub.controllers)
+        let t0 = Date()
+        CarSurface.shared.fit(half) { [self] r in
+            guard let r else { report("half_car_surface_fit", false, "nessun risultato"); return finish() }
+            var aligned = half
+            aligned.alignment = r.alignment
+            var err = 0.0
+            for led in aligned.leds where led.key.pixel < 188 || led.key.controller != aligned.leds.last?.key.controller {
+                if let d = design.leds.first(where: { $0.key == led.key && simd_distance(design.carPosition($0), aligned.carPosition(led)) < 0.5 }) {
+                    err = max(err, simd_distance(design.carPosition(d), aligned.carPosition(led)))
+                } else { err = max(err, 9) }
+            }
+            report("half_car_surface_fit", r.isGood && err < 0.05 && r.outliers.count >= 12,
+                   String(format: "%@ · errore max %.1f cm · %.1f s", r.summary, err * 100, Date().timeIntervalSince(t0)))
             finish()
         }
     }

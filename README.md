@@ -36,6 +36,12 @@ Ricerca sul protocollo, con distinzione documentato / dedotto / da verificare: *
 
 Il firmware più vicino analizzato (TR2309) ha buffer da **400 LED** e scrive fuori memoria, in modo persistente, oltre quel limite. Un solo controller da 1600 LED non è dimostrato: probabilmente servono più centraline (es. 4 × 400). L'app non supera 400 finché non sarà dimostrato il contrario. Dettagli in [docs/PROTOCOL.md §5](docs/PROTOCOL.md).
 
+## Versione 3.2 — auto montata a metà
+
+- Scansione 3D con le sole centraline collegate (le altre si aggiungono dopo con "Completa una mappa").
+- **Allinea alla carrozzeria** (`Logic/SurfaceFit.swift`): appoggia i LED scansionati sulla superficie del modello 3D con ICP robusto da più partenze (rotazione attorno alla verticale e traslazione; ARKit fornisce verticale e scala). Funziona con l'auto montata solo in parte e con un montaggio diverso dal progetto; usato automaticamente al salvataggio quando il progetto non combacia. Disponibile anche in Mappa 3D › Allinea al modello per correggere le mappe già salvate.
+- Mappa 3D: copertura per centralina e per zona, parti non ancora mappate in grigio, punti lontani dalla carrozzeria segnalati con copia pulita della mappa (l'originale resta).
+
 ## Versione 3.1 — Adaptive Y
 
 - `Logic/AdaptiveY.swift`: per ogni preset calcola il colore ideale di ogni copia fisica sulla mappa reale (nessuna ipotesi di simmetria: serpentina, altezze e lati diversi), misura il conflitto cromatico tra le copie su tutta l'animazione in OKLab, confronta 6 strategie di colore condiviso (più luminosa, media percettiva, media che conserva i picchi, punto medio, segue copia 1, segue copia 2) e sceglie per ogni indirizzo quella con l'errore percepito minore sull'intera animazione.

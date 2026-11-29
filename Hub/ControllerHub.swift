@@ -42,6 +42,9 @@ final class ControllerHub: NSObject, ObservableObject {
     var enabledControllers: [ControllerConfig] { controllers.filter { $0.enabled } }
     var allReady: Bool { !enabledControllers.isEmpty && enabledControllers.allSatisfy { links[$0.id]?.isReady == true } }
     var codebook: Codebook { Codebook(controllers: controllers) }
+    /// Centraline attive e pronte: la scansione si fa con queste (auto montata solo in parte).
+    var readyEnabled: [ControllerConfig] { enabledControllers.filter { links[$0.id]?.isReady == true } }
+    var scanCodebook: Codebook { Codebook(controllers: controllers, only: Set(readyEnabled.map { $0.id })) }
     var totalLEDs: Int { enabledControllers.reduce(0) { $0 + min($1.ledCount, IdealProtocol.maxSafeLEDs) } }
 
     func config(_ id: UUID) -> ControllerConfig? { controllers.first { $0.id == id } }

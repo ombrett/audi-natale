@@ -950,6 +950,60 @@ let tStats = TwinStats.compute(CarMap(name: "t", leds: tsLEDs), design: nil)
 check(tStats.addresses == 4 && tStats.twins == 2 && tStats.singles == 2 && tStats.farApart == 2 && tStats.differentZones == 1 && abs(tStats.maxDistance - simd_distance(SIMD3(0.1, 0.8, -0.8), SIMD3(1.5, 1.35, -0.2))) < 1e-9,
       "gemelli: conteggi e distanze reali senza ipotesi di simmetria")
 
+// MARK: Auto montata a metà (3.2)
+let halfCtrls = (0..<4).map { ControllerConfig(name: "Pacco \(controllerLetter($0))", bleName: "x\($0)", ledCount: 200, order: $0) }
+let halfBook = Codebook(controllers: halfCtrls, only: [halfCtrls[1].id, halfCtrls[2].id])
+check(halfBook.entries.map { $0.controller } == [halfCtrls[1].id, halfCtrls[2].id] && halfBook.total == 400 && halfBook.plan.frames.count == 20,
+      "metà auto: scansione solo con le centraline collegate (B e C, 20 fotogrammi)")
+if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600.glb"),
+   let layData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600.json"),
+   let model = try? GLTFModel.load(glbData, skipNode: { $0.hasPrefix("LED_") }),
+   let lay = try? LEDLayoutImport.parse(layData) {
+    let exterior = model.parts.filter { p in
+        guard let m = p.material, model.materials.indices.contains(m) else { return true }
+        let n = model.materials[m].name.lowercased()
+        return !n.contains("interior") && !n.contains("undercarrier")
+    }
+    let surf = SurfaceFit.sample(exterior.flatMap { $0.positions.map { SIMD3<Double>($0) } })
+    let grid = SurfaceFit.PointGrid(surf)
+    // Metà anteriore montata (B: cofano e paraurti; C: fiancata anteriore e montante), scansione ruotata e spostata
+    // nel mondo AR, più una striscia arrotolata per terra lontano dall'auto.
+    let front = lay.points.filter { $0.controller == 1 || $0.controller == 2 }.map { $0.position }
+    let truth = CarAlignment(yaw: 2.1, offset: SIMD3(3.0, -0.9, 5.0), scale: 1)
+    func toWorld(_ car: SIMD3<Double>) -> SIMD3<Double> {
+        let c = cos(truth.yaw), s = sin(truth.yaw)
+        return SIMD3(c * car.x - s * car.z, car.y, s * car.x + c * car.z) + truth.offset
+    }
+    check(simd_distance(truth.toCar(toWorld(SIMD3(1, 0.5, -0.3))), SIMD3(1, 0.5, -0.3)) < 1e-9, "metà auto: trasformazione di prova")
+    var scanW = front.map(toWorld)
+    let rolled = (0..<15).map { i in toWorld(SIMD3(2.8 + 0.03 * Double(i), 0.02, 1.6)) }
+    scanW += rolled
+    let t0 = Date()
+    if let fit = SurfaceFit.fit(scan: scanW, surface: grid) {
+        let err = front.indices.map { simd_distance(fit.alignment.toCar(scanW[$0]), front[$0]) }.max() ?? 1
+        let flagged = Set(fit.outliers).intersection(Set(front.count..<scanW.count)).count
+        check(err < 0.04 && fit.isGood, "metà auto: allineata alla carrozzeria senza usare il progetto",
+              String(format: "errore max %.1f cm · %@ · %.1f s", err * 100, fit.summary, Date().timeIntervalSince(t0)))
+        check(flagged >= 14 && fit.outliers.count <= flagged + 40, "metà auto: punti fuori dalla carrozzeria segnalati", "\(flagged)/15, totali \(fit.outliers.count)")
+    } else { check(false, "metà auto: allineamento") }
+    // Solo il cofano: superficie quasi piatta, deve comunque finire sul cofano e non sul tetto.
+    let hood = lay.points.filter { $0.zone == "cofano" }.map { $0.position }
+    if let fitHood = SurfaceFit.fit(scan: hood.map(toWorld), surface: grid) {
+        let err = hood.indices.map { simd_distance(fitHood.alignment.toCar(toWorld(hood[$0])), hood[$0]) }.max() ?? 1
+        check(err < 0.08, "metà auto: il solo cofano resta sul cofano", String(format: "errore max %.1f cm", err * 100))
+    } else { check(false, "metà auto: cofano") }
+    // Copertura della mappa parziale e parti mancanti dal progetto.
+    let halfLEDs = lay.points.filter { $0.controller == 1 || $0.controller == 2 }.map {
+        PhysicalLED(key: LEDKey(controller: halfCtrls[$0.controller].id, pixel: $0.pixel), world: $0.position, confidence: 1, views: 1)
+    }
+    let halfMap = CarMap(name: "Metà", leds: halfLEDs)
+    let cov = MapCoverage.compute(halfMap, controllers: halfCtrls, design: lay.points)
+    check(cov.mappedAddresses == 400 && cov.totalAddresses == 800 && cov.controllers.map { $0.mapped } == [0, 200, 200, 0]
+          && cov.zones[.cofano]?.mapped == cov.zones[.cofano]?.expected && cov.zones[.tetto]?.mapped == 0,
+          "metà auto: copertura per centralina e per zona")
+    check(MapCoverage.missingDesignPoints(halfMap, controllers: halfCtrls, design: lay.points).count == 800, "metà auto: punti di progetto ancora da mappare")
+}
+
 print("\n\(passed) superati, \(failures) falliti")
 if let dir = CommandLine.arguments.dropFirst().first {
     try? "\(passed) superati, \(failures) falliti\n".write(toFile: dir + "/logic-summary.txt", atomically: true, encoding: .utf8)

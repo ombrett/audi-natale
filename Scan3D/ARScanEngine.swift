@@ -99,9 +99,11 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     func scanView(name: String, color: RGB, shutter: Double) {
         guard !phase.isBusy else { return }
-        codebook = hub.codebook
-        guard codebook.total > 0, hub.allReady else {
-            phase = .failed("Collega e verifica tutte le centraline attive prima della scansione.")
+        // Si scansiona con le centraline pronte: con l'auto montata a metà le altre restano fuori
+        // e si aggiungono più avanti con "Completa una mappa".
+        codebook = hub.scanCodebook
+        guard codebook.total > 0 else {
+            phase = .failed("Collega almeno una centralina prima della scansione.")
             return
         }
         guard trackingGood else {
@@ -109,6 +111,8 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
             return
         }
         copies = Dictionary(uniqueKeysWithValues: hub.enabledControllers.map { ($0.id, $0.copiesPerPixel) })
+        let skipped = hub.enabledControllers.filter { c in !codebook.entries.contains { $0.controller == c.id } }
+        if !skipped.isEmpty { hub.log.add(.event, nil, "Scansione 3D senza: " + skipped.map { $0.name }.joined(separator: ", ") + " (non collegate)") }
         self.color = color
         cancelled = false
         frames = [:]
@@ -235,13 +239,24 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         var map = CarMap(name: name, leds: leds)
         map.alignment = AutoAlign.fit(leds.map { $0.world })
         // Con il layout di progetto gli stessi pixel hanno una posizione prevista: allineamento esatto, verso compreso.
-        if let fit = ProjectLayout.register(map, controllers: hub.controllers) {
-            if fit.isGood {
-                map.alignment = fit.alignment
-                map.alignmentInfo = "Allineata al progetto automaticamente: " + fit.summary
+        var aligned = false
+        if let fit = ProjectLayout.register(map, controllers: hub.controllers), fit.isGood {
+            map.alignment = fit.alignment
+            map.alignmentInfo = "Allineata al progetto automaticamente: " + fit.summary
+            aligned = true
+        }
+        // Montaggio diverso dal progetto o auto montata solo in parte: si appoggiano i LED sulla carrozzeria.
+        if !aligned, let grid = CarSurface.shared.grid(CarSurface.modelURL), let s = SurfaceFit.fit(scan: leds.map { $0.world }, surface: grid) {
+            if s.isGood {
+                map.alignment = s.alignment
+                map.alignmentInfo = "Allineata alla carrozzeria: " + s.summary
+                aligned = true
             } else {
-                map.alignmentInfo = "Allineamento al progetto non affidabile (" + fit.summary + "): usato l'allineamento per forma, controlla davanti/dietro."
+                map.alignmentInfo = "Allineamento alla carrozzeria incerto (" + s.summary + "): controlla con \"Allinea al modello\"."
             }
+        }
+        if !aligned && map.alignmentInfo == nil {
+            map.alignmentInfo = "Allineamento per forma: controlla davanti/dietro con \"Allinea al modello\"."
         }
         map.observations = observations
         map.viewCount = views.filter { $0.accepted }.count

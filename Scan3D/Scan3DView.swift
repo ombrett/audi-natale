@@ -146,15 +146,23 @@ struct Scan3DScreen: View {
                                     color: colors[colorIndex].1, shutter: shutters[shutterIndex].1)
                 } label: { Label("Scansiona questa vista", systemImage: "camera.metering.matrix") }
                     .buttonStyle(AccentButtonStyle())
-                    .enabled(hub.allReady && engine.trackingGood)
+                    .enabled(!hub.readyEnabled.isEmpty && engine.trackingGood)
                 if case .failed(let reason) = engine.phase { Text(reason).font(.caption).foregroundStyle(Theme.danger) }
-                if !hub.allReady {
-                    Text("Collega e verifica tutte le centraline attive (sezione Centraline).").font(.caption).foregroundStyle(Theme.warning)
+                if hub.readyEnabled.isEmpty {
+                    Text("Collega almeno una centralina (sezione Centraline).").font(.caption).foregroundStyle(Theme.warning)
+                } else if !hub.allReady {
+                    let missing = hub.enabledControllers.filter { c in !hub.readyEnabled.contains { $0.id == c.id } }.map { $0.name }
+                    Text("Auto montata in parte: si scansionano solo le centraline collegate. Escluse: \(missing.joined(separator: ", ")). Le aggiungi dopo con \"Completa una mappa\".")
+                        .font(.caption).foregroundStyle(Theme.textSecondary)
                 }
             }
-            let book = hub.codebook
+            let book = hub.scanCodebook
             Text("\(book.total) pixel su \(book.entries.count) centraline → \(book.plan.frames.count) fotogrammi per vista, tutte le centraline insieme (circa \(book.plan.frames.count * 3) s).")
                 .font(.caption2).foregroundStyle(Theme.textSecondary)
+        }
+        .onAppear {
+            let url = CarSurface.modelURL
+            DispatchQueue.global(qos: .utility).async { _ = CarSurface.shared.grid(url) }   // pronta per l'allineamento
         }
         .onChange(of: engine.views.count) { _ in viewName = nextSuggestion }
     }
