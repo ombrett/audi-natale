@@ -145,7 +145,7 @@ struct Studio3DView: View {
                 Divider()
                 Button { loadBundledLayout() } label: { Label("Carica layout A1 di progetto (1600 LED)", systemImage: "pencil.and.ruler") }
                     .disabled(ProjectLayout.bundledURL == nil)
-                Button { importKind = .layout; showImporter = true } label: { Label("Importa layout LED (JSON)…", systemImage: "doc.badge.plus") }
+                Button { importKind = .layout; showImporter = true } label: { Label("Importa mappa o layout (JSON)…", systemImage: "doc.badge.plus") }
                 Button { createDemo() } label: { Label("Crea mappa dimostrativa", systemImage: "testtube.2") }
                     .disabled(hub.controllers.isEmpty)
                 Button {
@@ -516,6 +516,17 @@ struct Studio3DView: View {
 
     private func readLayout(_ data: Data?, name: String) {
         guard let data else { layoutError = "File non leggibile."; return }
+        // Mappe esportate dall'app (anche sistemate fuori dall'app): si aggiungono come copie, le originali restano.
+        if let maps = try? JSONDecoder().decode([CarMap].self, from: data), !maps.isEmpty {
+            for var m in maps {
+                m.id = UUID()
+                if !m.name.contains("(importata)") { m.name += " (importata)" }
+                carMaps.save(m)
+                carMaps.activeID = m.id
+            }
+            player.setMap(carMaps.active)
+            return
+        }
         do { pendingLayout = PendingLayout(result: try LEDLayoutImport.parse(data), name: name) }
         catch { layoutError = error.localizedDescription }
     }
