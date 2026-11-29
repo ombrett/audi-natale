@@ -79,8 +79,7 @@ struct MappingPlan: Equatable {
             self.bits = shape.words
             self.weight = shape.weight
             let all = MappingPlan.combinations(shape.words, shape.weight)
-            // Parole distribuite su tutto l'insieme: i fotogrammi restano equilibrati (stessi LED accesi circa).
-            let picked = (0..<n).map { all[$0 * all.count / n] }
+            let picked = MappingPlan.balancedWords(all, count: n, words: shape.words)
             self.codewords = picked
             self.lookup = Dictionary(uniqueKeysWithValues: picked.enumerated().map { ($1, $0) })
             self.frames = [.allOff] + (0..<shape.words).map { .word($0) }
@@ -89,6 +88,29 @@ struct MappingPlan: Equatable {
 
     /// Fotogramma su cui si registra la posa della camera.
     var poseFrame: Frame { coding == .binary ? .allOn : .allOff }
+
+    /// Assegna le parole in modo che, dentro ogni blocco di `block` indirizzi (una centralina), ogni fotogramma
+    /// accenda circa lo stesso numero di LED: il fotogramma più lento decide il tempo, e le centraline vanno in parallelo.
+    static func balancedWords(_ all: [UInt64], count n: Int, words m: Int, block: Int = 200) -> [UInt64] {
+        var used = [Bool](repeating: false, count: all.count)
+        var load = [Int](repeating: 0, count: m)
+        var out: [UInt64] = []
+        out.reserveCapacity(n)
+        for i in 0..<n {
+            if i % block == 0 { load = [Int](repeating: 0, count: m) }
+            var best = -1, bestCost = Int.max
+            for (c, w) in all.enumerated() where !used[c] {
+                var cost = 0, x = w, j = 0
+                while x != 0 { if x & 1 == 1 { cost += load[j] }; x >>= 1; j += 1 }
+                if cost < bestCost { bestCost = cost; best = c; if cost == 0 { break } }
+            }
+            used[best] = true
+            out.append(all[best])
+            var x = all[best], j = 0
+            while x != 0 { if x & 1 == 1 { load[j] += 1 }; x >>= 1; j += 1 }
+        }
+        return out
+    }
 
     /// Combinazioni di `k` fotogrammi su `m` come maschere di bit, in ordine crescente.
     static func combinations(_ m: Int, _ k: Int) -> [UInt64] {
