@@ -964,8 +964,7 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
         let n = model.materials[m].name.lowercased()
         return !n.contains("interior") && !n.contains("undercarrier")
     }
-    let surf = SurfaceFit.sample(exterior.flatMap { $0.positions.map { SIMD3<Double>($0) } })
-    let grid = SurfaceFit.PointGrid(surf)
+    let grid = SurfaceFit.Surface(SurfaceFit.sample(triangles: exterior.map { ($0.positions, $0.indices) }))
     // Metà anteriore montata (B: cofano e paraurti; C: fiancata anteriore e montante), scansione ruotata e spostata
     // nel mondo AR, più una striscia arrotolata per terra lontano dall'auto.
     let front = lay.points.filter { $0.controller == 1 || $0.controller == 2 }.map { $0.position }
@@ -984,13 +983,13 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
         let flagged = Set(fit.outliers).intersection(Set(front.count..<scanW.count)).count
         check(err < 0.04 && fit.isGood, "metà auto: allineata alla carrozzeria senza usare il progetto",
               String(format: "errore max %.1f cm · %@ · %.1f s", err * 100, fit.summary, Date().timeIntervalSince(t0)))
-        check(flagged >= 14 && fit.outliers.count <= flagged + 40, "metà auto: punti fuori dalla carrozzeria segnalati", "\(flagged)/15, totali \(fit.outliers.count)")
+        check(flagged >= 14 && fit.outliers.count <= flagged + 20, "metà auto: punti fuori dalla carrozzeria segnalati", "\(flagged)/15, totali \(fit.outliers.count)")
     } else { check(false, "metà auto: allineamento") }
     // Solo il cofano: superficie quasi piatta, deve comunque finire sul cofano e non sul tetto.
     let hood = lay.points.filter { $0.zone == "cofano" }.map { $0.position }
     if let fitHood = SurfaceFit.fit(scan: hood.map(toWorld), surface: grid) {
         let err = hood.indices.map { simd_distance(fitHood.alignment.toCar(toWorld(hood[$0])), hood[$0]) }.max() ?? 1
-        check(err < 0.08, "metà auto: il solo cofano resta sul cofano", String(format: "errore max %.1f cm", err * 100))
+        check(err < 0.05, "metà auto: il solo cofano resta sul cofano", String(format: "errore max %.1f cm", err * 100))
     } else { check(false, "metà auto: cofano") }
     // Copertura della mappa parziale e parti mancanti dal progetto.
     let halfLEDs = lay.points.filter { $0.controller == 1 || $0.controller == 2 }.map {

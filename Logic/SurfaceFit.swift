@@ -7,13 +7,13 @@ import simd
 /// che portano i LED sulla superficie dell'auto (ICP robusto da molte partenze; ARKit dà già la verticale e
 /// la scala in metri). I punti che restano lontani dalla carrozzeria sono segnalati (es. striscia arrotolata).
 enum SurfaceFit {
-    /// Griglia uniforme per il punto più vicino.
+    /// Griglia uniforme per il punto più vicino entro una distanza massima.
     struct PointGrid {
         let cell: Double
         private var cells: [SIMD3<Int32>: [SIMD3<Double>]] = [:]
         let count: Int
 
-        init(_ points: [SIMD3<Double>], cell: Double = 0.06) {
+        init(_ points: [SIMD3<Double>], cell: Double) {
             self.cell = cell
             var c: [SIMD3<Int32>: [SIMD3<Double>]] = [:]
             for p in points { c[Self.key(p, cell), default: []].append(p) }
@@ -25,25 +25,61 @@ enum SurfaceFit {
             SIMD3(Int32(floor(p.x / cell)), Int32(floor(p.y / cell)), Int32(floor(p.z / cell)))
         }
 
-        /// Punto più vicino entro una cella di distanza (nil se non c'è superficie vicina).
-        func nearest(_ p: SIMD3<Double>) -> (point: SIMD3<Double>, distance: Double)? {
+        /// Punto più vicino entro `maxDistance` (nil se la superficie è più lontana).
+        func nearest(_ p: SIMD3<Double>, maxDistance: Double) -> (point: SIMD3<Double>, distance: Double)? {
             let k = Self.key(p, cell)
+            let r = Int32(max(1, Int(ceil(maxDistance / cell))))
             var best: SIMD3<Double>?
-            var bd = Double.infinity
-            for dx in -1...1 { for dy in -1...1 { for dz in -1...1 {
-                guard let list = cells[k &+ SIMD3(Int32(dx), Int32(dy), Int32(dz))] else { continue }
+            var bd = maxDistance * maxDistance
+            for dx in -r...r { for dy in -r...r { for dz in -r...r {
+                guard let list = cells[k &+ SIMD3(dx, dy, dz)] else { continue }
                 for q in list { let d = simd_distance_squared(p, q); if d < bd { bd = d; best = q } }
             } } }
             return best.map { ($0, bd.squareRoot()) }
         }
     }
 
-    /// Campiona la superficie del modello (già in coordinate auto) a voxel di `voxel` metri.
-    static func sample(_ points: [SIMD3<Double>], voxel: Double = 0.015) -> [SIMD3<Double>] {
+    /// Superficie dell'auto a due risoluzioni: grossolana per agganciare da lontano, fine per la precisione.
+    struct Surface {
+        let fine: PointGrid
+        let coarse: PointGrid
+        var count: Int { fine.count }
+
+        init(_ points: [SIMD3<Double>]) {
+            fine = PointGrid(points, cell: 0.09)
+            coarse = PointGrid(SurfaceFit.voxel(points, 0.05), cell: 0.25)
+        }
+    }
+
+    static func voxel(_ points: [SIMD3<Double>], _ size: Double) -> [SIMD3<Double>] {
         var seen = Set<SIMD3<Int32>>()
         var out: [SIMD3<Double>] = []
-        for p in points where seen.insert(PointGrid.key(p, voxel)).inserted { out.append(p) }
+        for p in points where seen.insert(PointGrid.key(p, size)).inserted { out.append(p) }
         return out
+    }
+
+    /// Campiona la superficie dei triangoli (non solo i vertici: i pannelli grandi hanno pochi vertici)
+    /// ogni `spacing` metri, poi tiene un punto per voxel.
+    static func sample(triangles parts: [(positions: [SIMD3<Float>], indices: [UInt32])], spacing: Double = 0.015) -> [SIMD3<Double>] {
+        var pts: [SIMD3<Double>] = []
+        for part in parts {
+            let P = part.positions, I = part.indices
+            var k = 0
+            while k + 2 < I.count {
+                let a = SIMD3<Double>(P[Int(I[k])]), b = SIMD3<Double>(P[Int(I[k + 1])]), c = SIMD3<Double>(P[Int(I[k + 2])])
+                k += 3
+                let e = max(simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))
+                let n = max(1, Int(ceil(e / spacing)))
+                if n == 1 { pts.append(a); pts.append(b); pts.append(c); continue }
+                for i in 0...n {
+                    for j in 0...(n - i) {
+                        let u = Double(i) / Double(n), v = Double(j) / Double(n)
+                        pts.append(a * (1 - u - v) + b * u + c * v)
+                    }
+                }
+            }
+        }
+        return voxel(pts, spacing)
     }
 
     struct Result: Equatable {
@@ -81,39 +117,39 @@ enum SurfaceFit {
         return SIMD3(c * p.x - s * p.z, p.y, s * p.x + c * p.z)
     }
 
-    /// ICP rifilato: a ogni passo tiene le coppie più vicine (quota `keep`) entro `maxDist`.
-    private static func icp(_ pts: [SIMD3<Double>], grid: PointGrid, phi: Double, t: SIMD3<Double>, iterations: Int,
-                            keep: Double = 0.8) -> (phi: Double, t: SIMD3<Double>, cost: Double) {
-        var phi = phi, t = t, cost = Double.infinity
+    /// Costo per confrontare le soluzioni: media delle distanze limitate a 15 cm (non rifilata, così una parte
+    /// non può "appoggiarsi" altrove lasciando fuori il resto).
+    static func cost(_ pts: [SIMD3<Double>], _ s: Surface, _ phi: Double, _ t: SIMD3<Double>) -> Double {
+        var total = 0.0
+        for p in pts { total += s.fine.nearest(rot(phi, p) + t, maxDistance: 0.15)?.distance ?? 0.15 }
+        return total / Double(max(pts.count, 1))
+    }
+
+    /// ICP rifilato con raggio di ricerca decrescente (50 cm → 20 cm → 9 cm).
+    private static func icp(_ pts: [SIMD3<Double>], _ s: Surface, phi: Double, t: SIMD3<Double>, iterations: Int,
+                            scheduled: Bool, keep: Double) -> (phi: Double, t: SIMD3<Double>, cost: Double) {
+        var phi = phi, t = t
         for it in 0..<iterations {
+            let (grid, radius): (PointGrid, Double) = !scheduled ? (s.fine, 0.09) : (it < 4 ? (s.coarse, 0.5) : (it < 8 ? (s.coarse, 0.2) : (s.fine, 0.09)))
             var pairs: [(SIMD3<Double>, SIMD3<Double>, Double)] = []
             pairs.reserveCapacity(pts.count)
-            for p in pts {
-                if let q = grid.nearest(rot(phi, p) + t) { pairs.append((p, q.point, q.distance)) }
-            }
-            // Penalità per i punti senza superficie vicina: conta come distanza massima della griglia.
-            let missing = pts.count - pairs.count
+            for p in pts { if let q = grid.nearest(rot(phi, p) + t, maxDistance: radius) { pairs.append((p, q.point, q.distance)) } }
+            guard pairs.count >= 3 else { break }
             pairs.sort { $0.2 < $1.2 }
-            let k = max(3, Int(Double(pairs.count) * keep))
-            let kept = Array(pairs.prefix(k))
-            cost = (kept.map { $0.2 }.reduce(0, +) + Double(missing) * grid.cell * 1.5) / Double(max(1, kept.count + missing))
-            guard let s = solve(kept.map { ($0.0, $0.1) }) else { break }
-            let moved = abs(s.phi - phi) + simd_length(s.t - t)
-            phi = s.phi; t = s.t
-            if moved < 1e-4 && it > 2 { break }
+            let kept = pairs.prefix(max(3, Int(Double(pairs.count) * keep)))
+            guard let sol = solve(kept.map { ($0.0, $0.1) }) else { break }
+            let moved = abs(sol.phi - phi) + simd_length(sol.t - t)
+            phi = sol.phi; t = sol.t
+            if moved < 1e-5 && it > 9 { break }
         }
-        // Costo per confrontare le partenze: media non rifilata delle distanze (limitate a 15 cm), così
-        // una parte (es. il cofano) non può "appoggiarsi" sul tetto lasciando fuori il resto.
-        var total = 0.0
-        for p in pts { total += min(grid.nearest(rot(phi, p) + t)?.distance ?? 0.15, 0.15) }
-        cost = total / Double(max(pts.count, 1))
-        return (phi, t, cost)
+        return (phi, t, cost(pts, s, phi, t))
     }
 
     /// Allinea i punti della scansione (mondo AR) alla superficie dell'auto.
-    static func fit(scan: [SIMD3<Double>], surface: PointGrid, carCenters: [SIMD3<Double>] = [SIMD3(-1.2, 0.8, 0), SIMD3(0, 0.8, 0), SIMD3(1.2, 0.8, 0), SIMD3(0, 1.25, 0)]) -> Result? {
+    static func fit(scan: [SIMD3<Double>], surface: Surface,
+                    carCenters: [SIMD3<Double>] = [SIMD3(-1.2, 0.8, 0), SIMD3(0, 0.8, 0), SIMD3(1.2, 0.8, 0), SIMD3(0, 1.25, 0)]) -> Result? {
         guard scan.count >= 8, surface.count > 0 else { return nil }
-        // Partenze grossolane su un sottoinsieme, poi rifinitura su tutti i punti.
+        // 1) Molte partenze (rotazione ogni 30°, quattro posizioni) su un sottoinsieme.
         let stride = max(1, scan.count / 250)
         let coarse = Swift.stride(from: 0, to: scan.count, by: stride).map { scan[$0] }
         let centroid = coarse.reduce(SIMD3<Double>.zero, +) / Double(coarse.count)
@@ -121,25 +157,42 @@ enum SurfaceFit {
         for deg in Swift.stride(from: 0.0, to: 360.0, by: 30.0) {
             let phi = deg * .pi / 180
             for c in carCenters {
-                let t = c - rot(phi, centroid)
-                let r = icp(coarse, grid: surface, phi: phi, t: t, iterations: 12)
+                let r = icp(coarse, surface, phi: phi, t: c - rot(phi, centroid), iterations: 14, scheduled: true, keep: 0.8)
                 if best == nil || r.cost < best!.cost { best = r }
             }
         }
-        guard let b = best else { return nil }
-        let fine = icp(scan, grid: surface, phi: b.phi, t: b.t, iterations: 25)
+        guard var b = best else { return nil }
+        // 2) Rifinitura su tutti i punti.
+        b = icp(scan, surface, phi: b.phi, t: b.t, iterations: 25, scheduled: false, keep: 0.8)
+        // 3) Uscita dai minimi locali (scivolamenti lungo superfici lisce come il cofano): piccoli spostamenti
+        //    e rotazioni, si tiene solo ciò che abbassa il costo.
+        var improved = true, rounds = 0
+        while improved && rounds < 6 {
+            improved = false
+            rounds += 1
+            for axis in 0..<3 {
+                for d in [-0.2, -0.1, -0.05, 0.05, 0.1, 0.2] {
+                    var t2 = b.t; t2[axis] += d
+                    let r = icp(scan, surface, phi: b.phi, t: t2, iterations: 10, scheduled: false, keep: 0.9)
+                    if r.cost < b.cost - 1e-4 { b = r; improved = true }
+                }
+            }
+            for dp in [-0.1, -0.05, 0.05, 0.1] {
+                let r = icp(scan, surface, phi: b.phi + dp, t: b.t, iterations: 10, scheduled: false, keep: 0.9)
+                if r.cost < b.cost - 1e-4 { b = r; improved = true }
+            }
+        }
         var dists: [Double] = []
         var outliers: [Int] = []
         for (i, p) in scan.enumerated() {
-            let d = surface.nearest(rot(fine.phi, p) + fine.t)?.distance ?? .infinity
+            let d = surface.fine.nearest(rot(b.phi, p) + b.t, maxDistance: 0.5)?.distance ?? .infinity
             dists.append(d)
             if d > onSurface { outliers.append(i) }
         }
         let sorted = dists.sorted()
         let median = sorted[sorted.count / 2].isFinite ? sorted[sorted.count / 2] : 1
         // CarAlignment: car = scale·R(−yaw)·(p − offset) ⇒ yaw = −phi, offset = −R(−phi)·t.
-        let offset = -rot(-fine.phi, fine.t)
-        return Result(alignment: CarAlignment(yaw: -fine.phi, offset: offset, scale: 1), median: median,
+        return Result(alignment: CarAlignment(yaw: -b.phi, offset: -rot(-b.phi, b.t), scale: 1), median: median,
                       inlierRatio: Double(scan.count - outliers.count) / Double(scan.count), outliers: outliers)
     }
 }

@@ -4,7 +4,7 @@ import Foundation
 /// Usa il modello GLB in uso (importato o di progetto); si costruisce una volta, in background.
 final class CarSurface {
     static let shared = CarSurface()
-    private var cache: (url: URL, grid: SurfaceFit.PointGrid)?
+    private var cache: (url: URL, grid: SurfaceFit.Surface)?
     private let lock = NSLock()
 
     static var modelURL: URL? {
@@ -14,7 +14,7 @@ final class CarSurface {
     }
 
     /// Griglia della superficie (lenta la prima volta: chiamare fuori dal thread principale).
-    func grid(_ url: URL?) -> SurfaceFit.PointGrid? {
+    func grid(_ url: URL?) -> SurfaceFit.Surface? {
         guard let url else { return nil }
         lock.lock(); defer { lock.unlock() }
         if let c = cache, c.url == url { return c.grid }
@@ -25,8 +25,8 @@ final class CarSurface {
             let n = model.materials[m].name.lowercased()
             return !n.contains("interior") && !n.contains("undercarrier") && !n.contains("rotor") && !n.contains("caliper")
         }
-        let pts = SurfaceFit.sample(exterior.flatMap { $0.positions.map { SIMD3<Double>($0) } })
-        let g = SurfaceFit.PointGrid(pts)
+        let pts = SurfaceFit.sample(triangles: exterior.map { ($0.positions, $0.indices) })
+        let g = SurfaceFit.Surface(pts)
         cache = (url, g)
         return g
     }
@@ -47,7 +47,7 @@ final class CarSurface {
         let url = Self.modelURL
         DispatchQueue.global(qos: .utility).async {
             guard let g = self.grid(url) else { DispatchQueue.main.async { completion([]) }; return }
-            let ids = leds.filter { (g.nearest(map.carPosition($0))?.distance ?? .infinity) > SurfaceFit.onSurface }.map { $0.id }
+            let ids = leds.filter { (g.fine.nearest(map.carPosition($0), maxDistance: 0.5)?.distance ?? .infinity) > SurfaceFit.onSurface }.map { $0.id }
             DispatchQueue.main.async { completion(ids) }
         }
     }
