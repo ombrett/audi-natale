@@ -391,6 +391,13 @@ for f in colMergedPlan.frames { colMergedFrames[f] = renderColor(colMergedPlan, 
 let colMergedIdx = Set(MappingDecoder.decode(plan: colMergedPlan, frames: colMergedFrames.mapValues { $0.gray }, colorFrames: colMergedFrames).compactMap { $0.index })
 check(colMergedIdx == [3, 4, 6], "colori: LED fusi separati per codice", "\(colMergedIdx.sorted())")
 
+// MARK: Import di una mappa sistemata fuori dall'app
+do {
+    let data = try Data(contentsOf: URL(fileURLWithPath: "Tests/fixtures/mappa_importata.json"))
+    let maps = try JSONDecoder().decode([CarMap].self, from: data)
+    check(maps.count == 1 && maps[0].leds.count == 800, "import: mappa esportata e sistemata si legge", "\(maps.first?.leds.count ?? 0) LED")
+} catch { check(false, "import: mappa esportata e sistemata si legge", "\(error)") }
+
 // MARK: Identità LED e multicentralina
 let cA = ControllerConfig(name: "A", bleName: "ISP-A", ledCount: 200, order: 0)
 let cB = ControllerConfig(name: "B", bleName: "ISP-B", ledCount: 400, order: 1)

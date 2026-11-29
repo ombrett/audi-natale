@@ -517,6 +517,12 @@ struct Studio3DView: View {
     private func readLayout(_ data: Data?, name: String) {
         guard let data else { layoutError = "File non leggibile."; return }
         // Mappe esportate dall'app (anche sistemate fuori dall'app): si aggiungono come copie, le originali restano.
+        // Un array JSON è un export di mappe: se non si legge, si mostra l'errore vero (non quello del layout).
+        let isArray = data.first(where: { !(" \n\r\t".utf8.contains($0)) }) == UInt8(ascii: "[")
+        if isArray {
+            do { _ = try JSONDecoder().decode([CarMap].self, from: data) }
+            catch { layoutError = "Mappa non leggibile: \(error)"; return }
+        }
         if let maps = try? JSONDecoder().decode([CarMap].self, from: data), !maps.isEmpty {
             for var m in maps {
                 m.id = UUID()
