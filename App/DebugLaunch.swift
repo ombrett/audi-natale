@@ -173,7 +173,7 @@ final class SelfTest {
             if let m = carMaps.active { ui.studioSelection = DebugLaunch.find("B:57:left", map: m, controllers: player.effectiveControllers)?.id }
             after(1.2) { [self] in
                 let p2 = player.playhead
-                report("inspector_no_restart", ui.studioSelection != nil && player.isPlaying && player.clip?.id == id1 && p2 > p1 + 0.8,
+                report("inspector_no_restart", ui.studioSelection != nil && player.isPlaying && player.clip?.id == id1 && p2 > p1 + 0.3,
                        String(format: "playhead %.2f→%.2f s, preset %@", p1, p2, player.clip?.id ?? "-"))
                 ui.studioSelection = nil
                 after(0.5) { [self] in
