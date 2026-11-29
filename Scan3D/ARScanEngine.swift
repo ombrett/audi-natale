@@ -50,11 +50,14 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
     private var lastPosition: SIMD3<Float>?
     private var cancelled = false
     private var startedAt = Date()
-    private var grab: (remaining: Int, skip: Int, images: [GrayImage], frame: MappingPlan.Frame, done: (GrayImage?) -> Void)?
+    private var grab: (remaining: Int, skip: Int, images: [GrayImage], frame: MappingPlan.Frame, done: ([GrayImage]) -> Void)?
+    private var lastCaptured: GrayImage?
     private var color: RGB = .green
     private var copies: [UUID: Int] = [:]
 
     var settleDelay: TimeInterval = 0.6
+    /// Attesa minima prima di guardare la camera con la codifica rapida.
+    var fastSettle: TimeInterval = 0.15
     var brightness = 60
     var window = 6
     /// Lato lungo dell'immagine di analisi (l'immagine della camera AR è 1920×1440).
@@ -116,6 +119,7 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         self.color = color
         cancelled = false
         frames = [:]
+        lastCaptured = nil
         cameraAtOn = nil
         depthAtOn = nil
         firstPosition = nil
@@ -146,16 +150,45 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         hub.whenIdle(since: since) { [weak self] error in
             guard let self, !self.cancelled else { return }
             if let error { self.fail(error); return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + self.settleDelay) {
+            let done: (GrayImage?) -> Void = { img in
                 guard !self.cancelled else { return }
-                self.grab = (3, 3, [], frame, { img in
+                guard let img else { self.fail("Fotogramma non catturato"); return }
+                self.frames[frame] = img
+                self.lastCaptured = img
+                self.step(k + 1, name: name)
+            }
+            if plan.coding == .binary {
+                // Robusta: attesa fissa come nelle versioni precedenti.
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.settleDelay) {
                     guard !self.cancelled else { return }
-                    guard let img else { self.fail("Fotogramma non catturato"); return }
-                    self.frames[frame] = img
-                    self.step(k + 1, name: name)
-                })
+                    self.grab = (3, 3, [], frame, { imgs in done(GrayImage.average(imgs)) })
+                }
+            } else {
+                // Rapida: attesa adattiva. Si guarda la camera finché l'immagine è ferma ed è cambiata
+                // rispetto al fotogramma precedente (i LED hanno davvero applicato il nuovo disegno).
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.fastSettle) {
+                    guard !self.cancelled else { return }
+                    self.captureSettled(frame: frame, previous: k == 0 ? nil : self.lastCaptured,
+                                        deadline: Date().addingTimeInterval(self.settleDelay + 0.6), done: done)
+                }
             }
         }
+    }
+
+    /// Cattura 5 immagini: le prime 2 contro le ultime 3. Accetta se ferme e diverse dal fotogramma
+    /// precedente; altrimenti riprova fino alla scadenza (poi accetta comunque, come l'attesa fissa).
+    private func captureSettled(frame: MappingPlan.Frame, previous: GrayImage?, deadline: Date, done: @escaping (GrayImage?) -> Void) {
+        grab = (5, 1, [], frame, { [weak self] imgs in
+            guard let self, !self.cancelled else { return }
+            guard imgs.count == 5, let a = GrayImage.average(Array(imgs[0..<2])), let b = GrayImage.average(Array(imgs[2..<5])) else { done(nil); return }
+            let still = GrayImage.relativeChange(a, b) < 0.08
+            let changed = previous.map { GrayImage.relativeChange($0, b) > 0.15 } ?? true
+            if (still && changed) || Date() > deadline {
+                done(b)
+            } else {
+                self.captureSettled(frame: frame, previous: previous, deadline: deadline, done: done)
+            }
+        })
     }
 
     private func finishView(name: String) {
@@ -172,7 +205,7 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
             let points = MappingDecoder.decode(plan: plan, frames: frames)
             var obs: [LEDObservation] = []
             var depthCount = 0
-            if let cam, let size = frames[.allOn].map({ ($0.width, $0.height) }) {
+            if let cam, let size = frames[plan.poseFrame].map({ ($0.width, $0.height) }) {
                 for p in points {
                     guard let g = p.index, let key = book.key(forGlobal: g) else { continue }
                     let u = p.x * Double(size.0 - 1), v = p.y * Double(size.1 - 1)
@@ -328,9 +361,9 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         if firstPosition == nil { firstPosition = pos }
         lastPosition = pos
         if g.skip > 0 { g.skip -= 1; grab = g; return }
-        guard let img = luminance(frame.capturedImage) else { grab = nil; g.done(nil); return }
+        guard let img = luminance(frame.capturedImage) else { grab = nil; g.done([]); return }
         g.images.append(img.image)
-        if g.frame == .allOn && cameraAtOn == nil {
+        if g.frame == codebook.plan.poseFrame && cameraAtOn == nil {
             let k = frame.camera.intrinsics
             let f = img.factor
             cameraAtOn = (t, Double(k[0][0]) / f, Double(k[1][1]) / f, Double(k[2][0]) / f, Double(k[2][1]) / f)
@@ -339,7 +372,7 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         g.remaining -= 1
         if g.remaining <= 0 {
             grab = nil
-            g.done(GrayImage.average(g.images))
+            g.done(g.images)
         } else {
             grab = g
         }

@@ -43,6 +43,7 @@ struct Scan3DScreen: View {
     @State private var viewName = ""
     @State private var shutterIndex = 1
     @State private var colorIndex = 0
+    @State private var coding = MappingPlan.Coding.preferred
     @State private var mapName = ""
     @State private var saved: String?
     @State private var showSave = false
@@ -132,6 +133,12 @@ struct Scan3DScreen: View {
             Picker("Colore", selection: $colorIndex) {
                 ForEach(colors.indices, id: \.self) { Text(colors[$0].0).tag($0) }
             }.pickerStyle(.segmented)
+            Picker("Codifica", selection: $coding) {
+                ForEach(MappingPlan.Coding.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(engine.phase.isBusy)
+            .onChange(of: coding) { MappingPlan.Coding.preferred = $0 }
             switch engine.phase {
             case .running(let step, let total, let label):
                 ProgressView(value: Double(step - 1), total: Double(total)).tint(Theme.accent)
@@ -156,8 +163,13 @@ struct Scan3DScreen: View {
                         .font(.caption).foregroundStyle(Theme.textSecondary)
                 }
             }
-            let book = hub.scanCodebook
-            Text("\(book.total) pixel su \(book.entries.count) centraline → \(book.plan.frames.count) fotogrammi per vista, tutte le centraline insieme (circa \(book.plan.frames.count * 3) s).")
+            let book = Codebook(controllers: hub.controllers, only: Set(hub.readyEnabled.map { $0.id }), coding: coding)
+            let secs = book.plan.estimatedSeconds(settle: coding == .sparse ? 0.4 : 0.75)
+            Text("\(book.total) pixel su \(book.entries.count) centraline → \(book.plan.frames.count) fotogrammi per vista, tutte le centraline insieme (circa \(Int(secs.rounded())) s).")
+                .font(.caption2).foregroundStyle(Theme.textSecondary)
+            Text(coding == .sparse
+                 ? "Rapida: ogni LED si accende in \(book.plan.weight) fotogrammi su \(book.plan.bits), pochi LED accesi per volta e attesa adattiva. Se una vista viene male, riprova con Robusta."
+                 : "Robusta: codice binario con fotogrammi complementari e attesa fissa, come nelle versioni precedenti.")
                 .font(.caption2).foregroundStyle(Theme.textSecondary)
         }
         .onAppear {

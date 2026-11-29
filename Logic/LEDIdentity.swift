@@ -42,7 +42,7 @@ struct Codebook: Equatable {
     let total: Int
     let plan: MappingPlan
 
-    init(controllers: [ControllerConfig]) {
+    init(controllers: [ControllerConfig], coding: MappingPlan.Coding = .binary) {
         var list: [Entry] = []
         var offset = 0
         for c in controllers.filter({ $0.enabled }).sorted(by: { $0.order < $1.order }) {
@@ -52,7 +52,7 @@ struct Codebook: Equatable {
         }
         entries = list
         total = offset
-        plan = MappingPlan(ledCount: max(offset, 1))
+        plan = MappingPlan(ledCount: max(offset, 1), coding: coding)
     }
 
     func globalIndex(_ key: LEDKey) -> Int? {

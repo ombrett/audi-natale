@@ -36,6 +36,18 @@ Ricerca sul protocollo, con distinzione documentato / dedotto / da verificare: *
 
 Il firmware più vicino analizzato (TR2309) ha buffer da **400 LED** e scrive fuori memoria, in modo persistente, oltre quel limite. Un solo controller da 1600 LED non è dimostrato: probabilmente servono più centraline (es. 4 × 400). L'app non supera 400 finché non sarà dimostrato il contrario. Dettagli in [docs/PROTOCOL.md §5](docs/PROTOCOL.md).
 
+## Versione 3.3 — scansione rapida
+
+- **Codifica rapida** (predefinita, Scansione 3D › Codifica): ogni indirizzo ha un codice a peso costante
+  (es. 4 fotogrammi accesi su 14 per 800 indirizzi). Basta un solo riferimento spento, niente complementari:
+  in ogni punto i fotogrammi più luminosi sono quelli accesi. Ogni fotogramma accende pochi LED, quindi
+  servono molti meno comandi DOOD (solo riempi + pixel singoli, gli stessi verificati).
+- **Attesa adattiva**: invece di 0,6 s fissi si guarda la camera finché l'immagine è ferma ed è cambiata
+  rispetto al fotogramma precedente (scadenza come prima se non cambia nulla).
+- Stima nei test: 800 indirizzi da ~47 s a ~18 s per vista; 400 (mezza auto) ancora meno.
+- **Robusta** resta disponibile ed è identica alle versioni precedenti.
+- Non ancora verificata con iPhone e centraline reali.
+
 ## Versione 3.2 — auto montata a metà
 
 - Scansione 3D con le sole centraline collegate (le altre si aggiungono dopo con "Completa una mappa").

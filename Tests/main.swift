@@ -276,6 +276,68 @@ for f in plan4.frames { reflFrames[f] = renderReflect(f) }
 let reflPts = MappingDecoder.decode(plan: plan4, frames: reflFrames).filter { $0.index == 1 }
 check(reflPts.count == 2, "mappatura: riflesso debole scartato", "\(reflPts.count)")
 
+// MARK: Codifica rapida (peso costante)
+let sp800 = MappingPlan(ledCount: 800, coding: .sparse)
+let words800 = (0..<800).map { sp800.codeword(forIndex: $0) }
+check(Set(words800).count == 800 && words800.allSatisfy { $0.nonzeroBitCount == sp800.weight },
+      "rapida: 800 parole distinte, tutte con \(sp800.weight) fotogrammi accesi", "\(sp800.bits) fotogrammi-codice")
+check(sp800.frames.count < MappingPlan(ledCount: 800).frames.count && sp800.frames.first == .allOff,
+      "rapida: meno fotogrammi della binaria", "\(sp800.frames.count) contro \(MappingPlan(ledCount: 800).frames.count)")
+let perFrameOn = (0..<sp800.bits).map { j in (0..<200).filter { sp800.isOn(index: $0, in: .word(j)) }.count }
+check(perFrameOn.max()! <= 200 * sp800.weight / sp800.bits + 25, "rapida: fotogrammi equilibrati (pochi LED accesi per volta)", "\(perFrameOn)")
+check((0..<800).allSatisfy { sp800.index(forCodeword: sp800.codeword(forIndex: $0)) == $0 }, "rapida: parola → indice")
+let tBin = MappingPlan(ledCount: 800).estimatedSeconds(settle: 0.75)
+let tSpSame = sp800.estimatedSeconds(settle: 0.75)
+let tSp = sp800.estimatedSeconds(settle: 0.4)
+check(tSpSame < 0.7 * tBin && tSp < 0.45 * tBin, "rapida: tempo stimato per vista",
+      String(format: "binaria %.0f s → rapida %.0f s (stessa attesa) / %.0f s (attesa adattiva)", tBin, tSpSame, tSp))
+let sp400 = MappingPlan(ledCount: 400, coding: .sparse)
+check(sp400.estimatedSeconds(settle: 0.4) < tSp, "rapida: metà auto ancora più veloce", String(format: "%d fotogrammi, %.0f s", sp400.frames.count, sp400.estimatedSeconds(settle: 0.4)))
+check(Codebook(controllers: (0..<4).map { ControllerConfig(name: "P\($0)", bleName: "p\($0)", ledCount: 200, order: $0) }, coding: .sparse).plan == sp800, "rapida: codebook condiviso da 4 centraline")
+
+let sp40 = MappingPlan(ledCount: 40, coding: .sparse)
+func renderPlan(_ plan: MappingPlan, _ frame: MappingPlan.Frame) -> GrayImage {
+    var img = GrayImage(width: W, height: H)
+    for y in 0..<H { for x in 0..<W { img[x, y] = 20 + Float(x) * 0.1 + rng.next() * 6 } }
+    for y in 28...32 { for x in 100...140 { img[x, y] += 60 } }
+    for (i, lx, ly) in ledPositions where plan.isOn(index: i, in: frame) {
+        for y in max(0, Int(ly) - 3)...min(H - 1, Int(ly) + 3) {
+            for x in max(0, Int(lx) - 3)...min(W - 1, Int(lx) + 3) {
+                let d2 = (Double(x) - lx) * (Double(x) - lx) + (Double(y) - ly) * (Double(y) - ly)
+                img[x, y] = min(255, img[x, y] + Float(180 * exp(-d2 / 2.0)))
+            }
+        }
+    }
+    return img
+}
+var spFrames: [MappingPlan.Frame: GrayImage] = [:]
+for f in sp40.frames { spFrames[f] = renderPlan(sp40, f) }
+let spMapped = MappingDecoder.decode(plan: sp40, frames: spFrames)
+let spSum = MappingDecoder.summarize(spMapped, ledCount: 40)
+var spPosOK = true
+for p in spMapped { if let i = p.index, abs(p.x - (5 + Double(i) * 6.2) / Double(W - 1)) > 0.01 { spPosOK = false } }
+check(spMapped.count == 80 && spSum.decoded == 80 && spSum.missing.isEmpty && spSum.conflicts == 0 && spPosOK,
+      "rapida: mappatura sintetica completa (80 punti, posizioni giuste)", "\(spMapped.count) punti, \(spSum.decoded) decodificati, \(sp40.frames.count) fotogrammi invece di \(plan40.frames.count)")
+let spMerged8 = MappingPlan(ledCount: 8, coding: .sparse)
+var spMergedFrames: [MappingPlan.Frame: GrayImage] = [:]
+for f in spMerged8.frames {
+    var img = GrayImage(width: 60, height: 20, fill: 25)
+    for (i, lx, ly) in merged where spMerged8.isOn(index: i, in: f) {
+        for y in 0..<20 { for x in 0..<60 {
+            let d2 = (Double(x) - lx) * (Double(x) - lx) + (Double(y) - ly) * (Double(y) - ly)
+            img[x, y] = min(255, img[x, y] + Float(180 * exp(-d2 / 2.0)))
+        } }
+    }
+    spMergedFrames[f] = img
+}
+let spMergedIdx = Set(MappingDecoder.decode(plan: spMerged8, frames: spMergedFrames).compactMap { $0.index })
+check(spMergedIdx == [3, 4, 6], "rapida: LED fusi separati per codice", "\(spMergedIdx.sorted())")
+// Attesa adattiva: immagini uguali = ferme; spento contro acceso = cambiate.
+let stillA = renderPlan(sp40, .word(0)), offImg = renderPlan(sp40, .allOff), other = renderPlan(sp40, .word(1))
+check(GrayImage.relativeChange(stillA, stillA) < 0.01 && GrayImage.relativeChange(offImg, stillA) > 0.5 && GrayImage.relativeChange(stillA, other) > 0.15,
+      "rapida: attesa adattiva riconosce immagine ferma e nuovo disegno",
+      String(format: "uguali %.2f, spento→acceso %.2f, codice 1→2 %.2f", GrayImage.relativeChange(stillA, stillA), GrayImage.relativeChange(offImg, stillA), GrayImage.relativeChange(stillA, other)))
+
 // MARK: Identità LED e multicentralina
 let cA = ControllerConfig(name: "A", bleName: "ISP-A", ledCount: 200, order: 0)
 let cB = ControllerConfig(name: "B", bleName: "ISP-B", ledCount: 400, order: 1)

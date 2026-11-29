@@ -7,38 +7,137 @@ import Foundation
 /// luminosità del punto nei due fotogrammi, senza soglie assolute (robusto a riflessi e luce
 /// ambiente). Due fotogrammi di riferimento (tutto spento, tutto acceso) servono a trovare i punti.
 /// Per 200 LED: 8 bit → 2 + 16 = 18 fotogrammi. Non bastano 8 foto: servono i complementari.
+///
+/// Codifica "rapida" (sparse): ogni indice riceve una parola con esattamente `weight` fotogrammi accesi su
+/// `words` (codice a peso costante). Basta il riferimento spento: in ogni punto i `weight` fotogrammi più
+/// luminosi sono quelli accesi (stesso LED, stessa luminosità), quindi niente complementari e niente soglie
+/// assolute. Ogni fotogramma accende solo una piccola parte dei LED: con i comandi DOOD verificati
+/// (riempi + pixel singoli) servono molti meno comandi Bluetooth per fotogramma.
+/// Per 800 indirizzi: 1 + 14 fotogrammi da ~57 comandi per centralina contro 22 da ~100.
 struct MappingPlan: Equatable {
+    static func == (a: MappingPlan, b: MappingPlan) -> Bool { a.ledCount == b.ledCount && a.coding == b.coding }
+
+    enum Coding: String, Codable, CaseIterable {
+        case sparse     // rapida (predefinita per la scansione 3D)
+        case binary     // robusta, quella delle versioni precedenti
+
+        var label: String { self == .sparse ? "Rapida" : "Robusta" }
+
+        /// Scelta salvata per la scansione 3D.
+        static var preferred: Coding {
+            get { UserDefaults.standard.string(forKey: "scan3DCoding").flatMap(Coding.init(rawValue:)) ?? .sparse }
+            set { UserDefaults.standard.set(newValue.rawValue, forKey: "scan3DCoding") }
+        }
+    }
+
     enum Frame: Equatable, Hashable {
         case allOff
         case allOn
         case bit(Int, inverted: Bool)
+        case word(Int)
 
         var label: String {
             switch self {
             case .allOff: return "Riferimento spento"
             case .allOn: return "Riferimento acceso"
             case let .bit(b, inv): return "Bit \(b + 1)\(inv ? " (complementare)" : "")"
+            case let .word(j): return "Codice \(j + 1)"
             }
         }
     }
 
     let ledCount: Int
+    let coding: Coding
+    /// Binaria: bit del codice. Rapida: numero di fotogrammi-codice (`words`).
     let bits: Int
+    /// Rapida: fotogrammi accesi per ogni indice (0 nella binaria).
+    let weight: Int
     let frames: [Frame]
+    private let codewords: [UInt64]
+    private let lookup: [UInt64: Int]
 
-    init(ledCount: Int) {
+    init(ledCount: Int, coding: Coding = .binary) {
         let n = max(ledCount, 1)
         self.ledCount = n
-        var b = 0
-        while (1 << b) <= n { b += 1 }   // codici 1...n
-        self.bits = max(b, 1)
-        var f: [Frame] = [.allOff, .allOn]
-        for i in 0..<bits {
-            f.append(.bit(i, inverted: false))
-            f.append(.bit(i, inverted: true))
+        self.coding = coding
+        switch coding {
+        case .binary:
+            var b = 0
+            while (1 << b) <= n { b += 1 }   // codici 1...n
+            self.bits = max(b, 1)
+            self.weight = 0
+            var f: [Frame] = [.allOff, .allOn]
+            for i in 0..<bits {
+                f.append(.bit(i, inverted: false))
+                f.append(.bit(i, inverted: true))
+            }
+            self.frames = f
+            self.codewords = []
+            self.lookup = [:]
+        case .sparse:
+            let shape = MappingPlan.sparseShape(n)
+            self.bits = shape.words
+            self.weight = shape.weight
+            let all = MappingPlan.combinations(shape.words, shape.weight)
+            // Parole distribuite su tutto l'insieme: i fotogrammi restano equilibrati (stessi LED accesi circa).
+            let picked = (0..<n).map { all[$0 * all.count / n] }
+            self.codewords = picked
+            self.lookup = Dictionary(uniqueKeysWithValues: picked.enumerated().map { ($1, $0) })
+            self.frames = [.allOff] + (0..<shape.words).map { .word($0) }
         }
-        self.frames = f
     }
+
+    /// Fotogramma su cui si registra la posa della camera.
+    var poseFrame: Frame { coding == .binary ? .allOn : .allOff }
+
+    /// Combinazioni di `k` fotogrammi su `m` come maschere di bit, in ordine crescente.
+    static func combinations(_ m: Int, _ k: Int) -> [UInt64] {
+        var out: [UInt64] = []
+        func rec(_ start: Int, _ left: Int, _ acc: UInt64) {
+            if left == 0 { out.append(acc); return }
+            guard start <= m - left else { return }
+            for i in start...(m - left) { rec(i + 1, left - 1, acc | (1 << UInt64(i))) }
+        }
+        rec(0, k, 0)
+        return out
+    }
+
+    static func binomial(_ m: Int, _ k: Int) -> Int {
+        guard k >= 0, k <= m else { return 0 }
+        var r = 1.0
+        for i in 0..<k { r = r * Double(m - i) / Double(i + 1) }
+        return Int(r.rounded())
+    }
+
+    /// Sceglie fotogrammi e peso minimizzando il tempo stimato: attesa fissa per fotogramma più i comandi
+    /// DOOD (1 riempimento + i LED accesi della centralina, ~72 comandi/s).
+    static func sparseShape(_ n: Int, perController: Int = 200, settle: Double = 0.4, commandsPerSecond: Double = 72) -> (words: Int, weight: Int) {
+        var best: (words: Int, weight: Int, t: Double)?
+        let leds = Double(min(n, perController))
+        for k in 2...5 {
+            var m = k + 1
+            while binomial(m, k) < n { m += 1 }
+            let t = Double(m + 1) * settle + (Double(m) * (1 + leds * Double(k) / Double(m)) + 1) / commandsPerSecond
+            if best == nil || t < best!.t { best = (m, k, t) }
+        }
+        return (best!.words, best!.weight)
+    }
+
+    /// Stima dei secondi per una vista: attesa + comandi DOOD, con centraline in parallelo.
+    func estimatedSeconds(perController: Int = 200, settle: Double, commandsPerSecond: Double = 72) -> Double {
+        var state: [RGB]? = nil
+        let leds = min(ledCount, perController)
+        var commands = 0
+        for f in frames {
+            let target = (0..<leds).map { isOn(index: $0, in: f) ? RGB(r: 255, g: 255, b: 255) : .black }
+            commands += PixelPlanner.plan(current: state, target: target).count
+            state = target
+        }
+        return Double(frames.count) * settle + Double(commands) / commandsPerSecond
+    }
+
+    func codeword(forIndex i: Int) -> UInt64 { codewords.indices.contains(i) ? codewords[i] : 0 }
+    func index(forCodeword w: UInt64) -> Int? { lookup[w] }
 
     static func code(forIndex i: Int) -> Int { i + 1 }
 
@@ -49,6 +148,8 @@ struct MappingPlan: Equatable {
         case let .bit(b, inv):
             let set = (MappingPlan.code(forIndex: index) >> b) & 1 == 1
             return inv ? !set : set
+        case let .word(j):
+            return codewords.indices.contains(index) && (codewords[index] >> UInt64(j)) & 1 == 1
         }
     }
 

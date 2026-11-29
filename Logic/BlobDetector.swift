@@ -150,7 +150,118 @@ struct MappedPoint: Codable, Equatable, Identifiable {
     var manual = false
 }
 
+extension GrayImage {
+    /// Variazione relativa tra due immagini nelle zone luminose: Σ|a−b| / Σ(max(a,b) − fondo) sui pixel
+    /// sopra il 25% del picco. 0 = identiche; ~1 = luci completamente diverse. Serve a capire quando i LED
+    /// hanno finito di cambiare (attesa adattiva) e se il nuovo disegno è davvero comparso.
+    static func relativeChange(_ a: GrayImage, _ b: GrayImage) -> Double {
+        guard a.width == b.width, a.height == b.height, !a.pixels.isEmpty else { return 1 }
+        var floor = 0.0
+        for i in a.pixels.indices { floor += Double(min(a.pixels[i], b.pixels[i])) }
+        floor /= Double(a.pixels.count)
+        var peak = 0.0
+        for i in a.pixels.indices { peak = max(peak, Double(max(a.pixels[i], b.pixels[i])) - floor) }
+        guard peak > 12 else { return 0 }
+        var num = 0.0, den = 0.0
+        for i in a.pixels.indices {
+            let hi = Double(max(a.pixels[i], b.pixels[i])) - floor
+            if hi < 0.25 * peak { continue }
+            num += Double(abs(a.pixels[i] - b.pixels[i]))
+            den += hi
+        }
+        return den > 0 ? num / den : 0
+    }
+}
+
 enum MappingDecoder {
+    /// Soglia della maschera "LED acceso" sull'immagine differenza (nil se non c'è nulla di acceso).
+    private static func maskThreshold(_ diff: GrayImage, _ options: DecodeOptions) -> Float? {
+        let count = diff.width * diff.height
+        var peak: Float = 0
+        var sum: Double = 0
+        var sumSq: Double = 0
+        for v in diff.pixels { peak = max(peak, v); sum += Double(v); sumSq += Double(v) * Double(v) }
+        let mean = sum / Double(count)
+        let std = max(0, sumSq / Double(count) - mean * mean).squareRoot()
+        let threshold = max(options.maskMinimum, peak * options.maskRelative, Float(mean + 3 * std))
+        guard peak >= threshold, Double(peak) - mean >= Double(options.maskMinimum) else { return nil }
+        return threshold
+    }
+
+    /// Codifica binaria con complementari (versioni precedenti).
+    private static func binaryCodes(plan: MappingPlan, frames: [MappingPlan.Frame: GrayImage], options: DecodeOptions) -> (GrayImage, [Int])? {
+        guard let off = frames[.allOff], let on = frames[.allOn],
+              let diff = GrayImage.difference(on, off) else { return nil }
+        var bitFrames: [(GrayImage, GrayImage)] = []
+        for b in 0..<plan.bits {
+            guard let a = frames[.bit(b, inverted: false)], let c = frames[.bit(b, inverted: true)],
+                  a.width == diff.width, c.width == diff.width else { return nil }
+            bitFrames.append((a, c))
+        }
+        let count = diff.width * diff.height
+        var peak: Float = 0
+        var sum: Double = 0
+        var sumSq: Double = 0
+        for v in diff.pixels { peak = max(peak, v); sum += Double(v); sumSq += Double(v) * Double(v) }
+        let mean = sum / Double(count)
+        let std = max(0, sumSq / Double(count) - mean * mean).squareRoot()
+        let threshold = max(options.maskMinimum, peak * options.maskRelative, Float(mean + 3 * std))
+        guard peak >= threshold, Double(peak) - mean >= Double(options.maskMinimum) else { return nil }
+
+        // 1. Codice per pixel (-1 = spento o ambiguo)
+        var codeMap = [Int](repeating: -1, count: count)
+        for p in 0..<count {
+            let d = diff.pixels[p]
+            if d < threshold { continue }
+            var code = 0
+            var ok = true
+            for (bit, pair) in bitFrames.enumerated() {
+                let a = pair.0.pixels[p], c = pair.1.pixels[p]
+                if abs(a - c) < options.bitContrast * d { ok = false; break }
+                if a > c { code |= (1 << bit) }
+            }
+            let index = code - 1
+            if ok && index >= 0 && index < plan.ledCount { codeMap[p] = index }
+        }
+        return (diff, codeMap)
+    }
+
+    /// Codifica rapida a peso costante: in ogni pixel i `weight` fotogrammi più luminosi (rispetto allo spento)
+    /// sono quelli accesi. Deve esserci un salto netto tra il k-esimo e il successivo, altrimenti il pixel è
+    /// ambiguo (due LED sovrapposti, riflesso) e viene scartato.
+    private static func sparseCodes(plan: MappingPlan, frames: [MappingPlan.Frame: GrayImage], options: DecodeOptions) -> (GrayImage, [Int])? {
+        guard let off = frames[.allOff] else { return nil }
+        var words: [GrayImage] = []
+        for j in 0..<plan.bits {
+            guard let f = frames[.word(j)], f.width == off.width, f.height == off.height else { return nil }
+            words.append(f)
+        }
+        let count = off.width * off.height, m = words.count, k = plan.weight
+        guard k > 0, k < m else { return nil }
+        var diff = GrayImage(width: off.width, height: off.height)
+        for p in 0..<count {
+            var mx: Float = 0
+            for f in words { mx = max(mx, f.pixels[p] - off.pixels[p]) }
+            diff.pixels[p] = mx
+        }
+        guard let threshold = maskThreshold(diff, options) else { return nil }
+        var codeMap = [Int](repeating: -1, count: count)
+        var vals = [(Float, Int)](repeating: (0, 0), count: m)
+        for p in 0..<count {
+            let top = diff.pixels[p]
+            if top < threshold { continue }
+            for j in 0..<m { vals[j] = (words[j].pixels[p] - off.pixels[p], j) }
+            vals.sort { $0.0 > $1.0 }
+            let kth = vals[k - 1].0, next = vals[k].0
+            // Stesso LED acceso in k fotogrammi: luminosità simili; poi un salto netto verso gli spenti.
+            guard kth >= 0.55 * top, kth - next >= options.bitContrast * top else { continue }
+            var w: UInt64 = 0
+            for i in 0..<k { w |= 1 << UInt64(vals[i].1) }
+            if let idx = plan.index(forCodeword: w) { codeMap[p] = idx }
+        }
+        return (diff, codeMap)
+    }
+
     struct DecodeOptions {
         /// Soglia della maschera "acceso − spento", relativa al picco (bassa: i LED lontani sono più deboli).
         var maskRelative: Float = 0.12
@@ -170,39 +281,14 @@ enum MappingDecoder {
     /// I punti luminosi senza codice valido restano come punti "senza indice" (correggibili a mano).
     static func decode(plan: MappingPlan, frames: [MappingPlan.Frame: GrayImage],
                        options: DecodeOptions = DecodeOptions()) -> [MappedPoint] {
-        guard let off = frames[.allOff], let on = frames[.allOn],
-              let diff = GrayImage.difference(on, off) else { return [] }
-        var bitFrames: [(GrayImage, GrayImage)] = []
-        for b in 0..<plan.bits {
-            guard let a = frames[.bit(b, inverted: false)], let c = frames[.bit(b, inverted: true)],
-                  a.width == diff.width, c.width == diff.width else { return [] }
-            bitFrames.append((a, c))
+        let decodedMap: (GrayImage, [Int])?
+        switch plan.coding {
+        case .binary: decodedMap = binaryCodes(plan: plan, frames: frames, options: options)
+        case .sparse: decodedMap = sparseCodes(plan: plan, frames: frames, options: options)
         }
+        guard let dm = decodedMap else { return [] }
+        let diff = dm.0, codeMap = dm.1
         let w = diff.width, h = diff.height, count = w * h
-        var peak: Float = 0
-        var sum: Double = 0
-        var sumSq: Double = 0
-        for v in diff.pixels { peak = max(peak, v); sum += Double(v); sumSq += Double(v) * Double(v) }
-        let mean = sum / Double(count)
-        let std = max(0, sumSq / Double(count) - mean * mean).squareRoot()
-        let threshold = max(options.maskMinimum, peak * options.maskRelative, Float(mean + 3 * std))
-        guard peak >= threshold, Double(peak) - mean >= Double(options.maskMinimum) else { return [] }
-
-        // 1. Codice per pixel (-1 = spento o ambiguo)
-        var codeMap = [Int](repeating: -1, count: count)
-        for p in 0..<count {
-            let d = diff.pixels[p]
-            if d < threshold { continue }
-            var code = 0
-            var ok = true
-            for (bit, pair) in bitFrames.enumerated() {
-                let a = pair.0.pixels[p], c = pair.1.pixels[p]
-                if abs(a - c) < options.bitContrast * d { ok = false; break }
-                if a > c { code |= (1 << bit) }
-            }
-            let index = code - 1
-            if ok && index >= 0 && index < plan.ledCount { codeMap[p] = index }
-        }
 
         // 2. Componenti connesse con lo stesso codice
         struct Comp { var index: Int; var x: Double; var y: Double; var area: Int; var weight: Double }

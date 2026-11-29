@@ -274,7 +274,7 @@ struct MapCoverage: Equatable {
 
 extension Codebook {
     /// Codebook limitato alle centraline indicate (es. solo quelle collegate durante la scansione).
-    init(controllers: [ControllerConfig], only: Set<UUID>) {
-        self.init(controllers: controllers.filter { only.contains($0.id) })
+    init(controllers: [ControllerConfig], only: Set<UUID>, coding: MappingPlan.Coding = .binary) {
+        self.init(controllers: controllers.filter { only.contains($0.id) }, coding: coding)
     }
 }
