@@ -411,6 +411,12 @@ do {
     }
     check(allOrders.allSatisfy { $0 == [RGB.red, .green, .blue] } && Set(ColorCalibration.ChannelOrder.allCases.map { ColorCalibration(order: $0).apply(RGB(r: 1, g: 2, b: 3)) }).count == 6,
           "calibrazione: 6 ordini diversi, tutti permutazioni")
+    var dim = ColorCalibration(); dim.dimInApp = true
+    let pr = dim.prepare(RGB(r: 255, g: 100, b: 0), brightness: 40)
+    check(!dim.isIdentity && pr.brightness == 100 && pr.color == RGB(r: 102, g: 40, b: 0) && ColorCalibration().prepare(.red, brightness: 40).color == .red && ColorCalibration().prepare(.red, brightness: 40).brightness == 40,
+          "calibrazione: luminosità fatta dall'app (centralina sempre al 100%)")
+    let oldCal = try? JSONDecoder().decode(ColorCalibration.self, from: Data(#"{"order":"grb","red":1,"green":0.9,"blue":1}"#.utf8))
+    check(oldCal?.order == .grb && oldCal?.dimsInApp == false, "calibrazione: calibrazioni senza la nuova opzione si leggono")
     let old = #"{"id":"88C94CA4-53A9-4F7E-8DB8-70746D20CD31","name":"Centralina 1","bleName":"ISP-B0717F","ledCount":200,"order":0,"copiesPerPixel":2,"enabled":true,"tint":0}"#
     let dec = try? JSONDecoder().decode(ControllerConfig.self, from: Data(old.utf8))
     check(dec != nil && dec?.calibration == nil, "calibrazione: le centraline salvate prima si leggono ancora")

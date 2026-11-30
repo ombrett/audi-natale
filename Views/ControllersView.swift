@@ -279,6 +279,7 @@ struct EditControllerSheet: View {
 
     @ViewBuilder private var calibrationSection: some View {
         Section {
+            Toggle("Luminosità gestita dall'app", isOn: Binding(get: { cal.wrappedValue.dimsInApp }, set: { cal.wrappedValue.dimInApp = $0 ? true : nil }))
             Picker("Ordine canali", selection: cal.order) {
                 ForEach(ColorCalibration.ChannelOrder.allCases) { Text($0.label).tag($0) }
             }
@@ -300,7 +301,7 @@ struct EditControllerSheet: View {
             .enabled(link?.isReady == true)
             Button("Ripristina") { config.calibration = nil }
         } header: { Text("Calibrazione colore") } footer: {
-            Text("1) Premi R: se non si accende rosso, cambia l'ordine canali finché R, G e B sono giusti. 2) Con \"Bianco su tutte\" o \"Rosso su tutte\" abbassa i canali di questa centralina finché è uguale alle altre. Vale solo per l'invio a questa centralina: anteprima ed effetti non cambiano. Premi Salva per tenerla.")
+            Text("1) Premi R: se non si accende rosso, cambia l'ordine canali finché R, G e B sono giusti. 2) Con \"Bianco su tutte\" o \"Rosso su tutte\" abbassa i canali di questa centralina finché è uguale alle altre. Se a luminosità bassa questa centralina sfarfalla o sbaglia i colori, attiva \"Luminosità gestita dall'app\": la centralina riceve sempre 100% e l'app abbassa i colori. Vale solo per l'invio a questa centralina: anteprima ed effetti non cambiano. Premi Salva per tenerla.")
         }
     }
 

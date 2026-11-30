@@ -214,7 +214,9 @@ final class ControllerLink: NSObject, ObservableObject, Identifiable {
         guard isReady else { return }
         let n = min(config.ledCount, IdealProtocol.maxSafeLEDs)
         var t = Array(target.prefix(n)) + [RGB](repeating: .black, count: max(0, n - target.count))
-        if let cal = calibration ?? config.calibration, !cal.isIdentity { t = t.map(cal.apply) }
+        let cal = calibration ?? config.calibration
+        if let cal, !cal.isIdentity { t = t.map { cal.prepare($0, brightness: brightness).color } }
+        sentBrightness = cal?.dimsInApp == true ? 100 : nil
         diyMode = mode
         diySpeed = min(max(speed, 1), 100)
         if transfer?.isRunning == true { queuedTarget = t; return }
@@ -250,8 +252,11 @@ final class ControllerLink: NSObject, ObservableObject, Identifiable {
         nextBatch()
     }
 
+    /// Luminosità forzata per la centralina (100 quando la luminosità la fa l'app), nil = quella scelta.
+    private var sentBrightness: Int?
+
     private func packet(_ op: PixelOp) throws -> [UInt8] {
-        let b = min(max(brightness, 0), 100)
+        let b = min(max(sentBrightness ?? brightness, 0), 100)
         switch op {
         case .fill(let c):
             return try IdealProtocol.diyFill(ledCount: canvas?.count ?? config.ledCount, color: c, brightness: b, mode: diyMode.rawValue, speed: diySpeed)
