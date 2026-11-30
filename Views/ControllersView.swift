@@ -279,13 +279,31 @@ struct EditControllerSheet: View {
 
     @ViewBuilder private var calibrationSection: some View {
         Section {
+            Button {
+                cal.wrappedValue = ColorCalibration.antiFlicker(keeping: cal.wrappedValue)
+                test(.red)
+            } label: { Label("Correzione sfarfallio (consigliata)", systemImage: "wand.and.stars") }
             Toggle("Luminosità gestita dall'app", isOn: Binding(get: { cal.wrappedValue.dimsInApp }, set: { cal.wrappedValue.dimInApp = $0 ? true : nil }))
-            Picker("Ordine canali", selection: cal.order) {
-                ForEach(ColorCalibration.ChannelOrder.allCases) { Text($0.label).tag($0) }
-            }
             calSlider("Rosso", cal.red, .red)
             calSlider("Verde", cal.green, .green)
             calSlider("Blu", cal.blue, .blue)
+            HStack {
+                Text("Prova rosso").font(.caption).foregroundStyle(Theme.textSecondary)
+                ForEach([1.0, 0.9, 0.8, 0.7, 0.6], id: \.self) { lv in
+                    Button("\(Int(lv * 100))") { cal.wrappedValue.red = lv; test(.red) }
+                        .buttonStyle(.bordered).font(.caption)
+                }
+            }
+            .enabled(link?.isReady == true)
+            HStack {
+                Text("Potenza").frame(width: 70, alignment: .leading)
+                Slider(value: Binding(get: { cal.wrappedValue.power }, set: { cal.wrappedValue.powerLimit = $0 >= 0.995 ? nil : $0 }), in: 0.4...1, step: 0.05).tint(Theme.accent)
+                Text("\(Int((cal.wrappedValue.power * 100).rounded()))%").font(Theme.monoSmall).frame(width: 44, alignment: .trailing)
+            }
+            Stepper("Valore minimo: \(cal.wrappedValue.floor)", value: Binding(get: { cal.wrappedValue.floor }, set: { cal.wrappedValue.minLevel = $0 == 0 ? nil : $0 }), in: 0...40, step: 2)
+            Picker("Ordine canali", selection: cal.order) {
+                ForEach(ColorCalibration.ChannelOrder.allCases) { Text($0.label).tag($0) }
+            }
             HStack {
                 testButton("R", RGB.red, .red)
                 testButton("G", RGB.green, .green)
@@ -299,9 +317,22 @@ struct EditControllerSheet: View {
                 Button("Bianco su tutte") { compare(RGB(r: 255, g: 255, b: 255)) }.buttonStyle(.bordered)
             }
             .enabled(link?.isReady == true)
-            Button("Ripristina") { config.calibration = nil }
+            Button("Copia queste correzioni sulle altre centraline") { copyToOthers() }
+            Button("Ripristina", role: .destructive) { config.calibration = nil }
         } header: { Text("Calibrazione colore") } footer: {
-            Text("1) Premi R: se non si accende rosso, cambia l'ordine canali finché R, G e B sono giusti. 2) Con \"Bianco su tutte\" o \"Rosso su tutte\" abbassa i canali di questa centralina finché è uguale alle altre. Se a luminosità bassa questa centralina sfarfalla o sbaglia i colori, attiva \"Luminosità gestita dall'app\": la centralina riceve sempre 100% e l'app abbassa i colori. Vale solo per l'invio a questa centralina: anteprima ed effetti non cambiano. Premi Salva per tenerla.")
+            Text("Sfarfalla? Premi \"Correzione sfarfallio\" e poi Salva. Altrimenti, uno alla volta: \"Luminosità gestita dall'app\" se sfarfalla a luminosità bassa; \"Prova rosso\" e scegli il valore più alto che non sfarfalla; \"Potenza\" più bassa se sfarfalla col bianco o con tanti LED accesi (alimentazione); \"Valore minimo\" se sfarfallano le sfumature scure. Ordine canali solo se R/G/B escono sbagliati. Vale solo per questa centralina: anteprima ed effetti non cambiano.")
+        }
+    }
+
+    /// Copia tetto, potenza, minimo e luminosità sulle altre centraline (l'ordine canali resta il loro).
+    private func copyToOthers() {
+        let mine = cal.wrappedValue
+        for var other in hub.controllers where other.id != config.id {
+            var c = other.calibration ?? ColorCalibration()
+            c.red = mine.red; c.green = mine.green; c.blue = mine.blue
+            c.dimInApp = mine.dimInApp; c.powerLimit = mine.powerLimit; c.minLevel = mine.minLevel
+            other.calibration = c.isIdentity ? nil : c
+            hub.update(other)
         }
     }
 

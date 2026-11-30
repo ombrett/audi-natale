@@ -415,6 +415,13 @@ do {
     let pr = dim.prepare(RGB(r: 255, g: 100, b: 0), brightness: 40)
     check(!dim.isIdentity && pr.brightness == 100 && pr.color == RGB(r: 102, g: 40, b: 0) && ColorCalibration().prepare(.red, brightness: 40).color == .red && ColorCalibration().prepare(.red, brightness: 40).brightness == 40,
           "calibrazione: luminosità fatta dall'app (centralina sempre al 100%)")
+    var pw = ColorCalibration(); pw.powerLimit = 0.8
+    check(pw.prepare(RGB(r: 255, g: 255, b: 255), brightness: 100).color == RGB(r: 204, g: 204, b: 204) && pw.apply(.red) == .red,
+          "calibrazione: tetto di potenza abbassa il bianco ma non il rosso da solo")
+    var fl = ColorCalibration(); fl.minLevel = 10
+    check(fl.apply(RGB(r: 3, g: 6, b: 200)) == RGB(r: 0, g: 10, b: 200), "calibrazione: valore minimo (spegne sotto la metà, porta al minimo sopra)")
+    let af = ColorCalibration.antiFlicker(keeping: ColorCalibration(order: .grb))
+    check(af.order == .grb && af.dimsInApp && af.red == 0.85 && af.power == 0.8 && af.floor == 8, "calibrazione: correzione sfarfallio in un tocco")
     let oldCal = try? JSONDecoder().decode(ColorCalibration.self, from: Data(#"{"order":"grb","red":1,"green":0.9,"blue":1}"#.utf8))
     check(oldCal?.order == .grb && oldCal?.dimsInApp == false, "calibrazione: calibrazioni senza la nuova opzione si leggono")
     let old = #"{"id":"88C94CA4-53A9-4F7E-8DB8-70746D20CD31","name":"Centralina 1","bleName":"ISP-B0717F","ledCount":200,"order":0,"copiesPerPixel":2,"enabled":true,"tint":0}"#
