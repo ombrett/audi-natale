@@ -258,6 +258,64 @@ struct EditControllerSheet: View {
     @State var config: ControllerConfig
     @State private var confirmRemove = false
 
+    private var cal: Binding<ColorCalibration> {
+        Binding(get: { config.calibration ?? ColorCalibration() }, set: { config.calibration = $0.isIdentity ? nil : $0 })
+    }
+    private var link: ControllerLink? { hub.orderedLinks.first { $0.id == config.id } }
+
+    /// Prova un colore solo su questa centralina, con la calibrazione che stai modificando (non ancora salvata).
+    private func test(_ c: RGB) {
+        guard let link, link.isReady else { return }
+        link.apply(target: [RGB](repeating: c, count: config.ledCount), calibration: cal.wrappedValue)
+    }
+
+    /// Stesso colore su tutte le centraline pronte: questa con la calibrazione in prova, le altre con la loro.
+    private func compare(_ c: RGB) {
+        for l in hub.orderedLinks where l.isReady {
+            let t = [RGB](repeating: c, count: l.config.ledCount)
+            if l.id == config.id { l.apply(target: t, calibration: cal.wrappedValue) } else { l.apply(target: t) }
+        }
+    }
+
+    @ViewBuilder private var calibrationSection: some View {
+        Section {
+            Picker("Ordine canali", selection: cal.order) {
+                ForEach(ColorCalibration.ChannelOrder.allCases) { Text($0.label).tag($0) }
+            }
+            calSlider("Rosso", cal.red, .red)
+            calSlider("Verde", cal.green, .green)
+            calSlider("Blu", cal.blue, .blue)
+            HStack {
+                testButton("R", RGB.red, .red)
+                testButton("G", RGB.green, .green)
+                testButton("B", RGB.blue, .blue)
+                testButton("W", RGB(r: 255, g: 255, b: 255), .white)
+                Button { test(.black) } label: { Image(systemName: "power") }.buttonStyle(.bordered)
+            }
+            .enabled(link?.isReady == true)
+            HStack {
+                Button("Rosso su tutte") { compare(.red) }.buttonStyle(.bordered)
+                Button("Bianco su tutte") { compare(RGB(r: 255, g: 255, b: 255)) }.buttonStyle(.bordered)
+            }
+            .enabled(link?.isReady == true)
+            Button("Ripristina") { config.calibration = nil }
+        } header: { Text("Calibrazione colore") } footer: {
+            Text("1) Premi R: se non si accende rosso, cambia l'ordine canali finché R, G e B sono giusti. 2) Con \"Bianco su tutte\" o \"Rosso su tutte\" abbassa i canali di questa centralina finché è uguale alle altre. Vale solo per l'invio a questa centralina: anteprima ed effetti non cambiano. Premi Salva per tenerla.")
+        }
+    }
+
+    private func calSlider(_ name: String, _ v: Binding<Double>, _ color: Color) -> some View {
+        HStack {
+            Text(name).frame(width: 50, alignment: .leading)
+            Slider(value: v, in: 0...1, step: 0.01).tint(color)
+            Text("\(Int((v.wrappedValue * 100).rounded()))%").font(Theme.monoSmall).frame(width: 44, alignment: .trailing)
+        }
+    }
+
+    private func testButton(_ t: String, _ c: RGB, _ color: Color) -> some View {
+        Button { test(c) } label: { Text(t).font(.headline).foregroundStyle(color).frame(maxWidth: .infinity) }.buttonStyle(.bordered)
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -278,6 +336,7 @@ struct EditControllerSheet: View {
                 } header: { Text("LED") } footer: {
                     Text("Il numero di pixel deve corrispondere a quello impostato nell'app iDeal LED. LED fisici per pixel = 2 con due file a Y: avranno sempre lo stesso colore.")
                 }
+                calibrationSection
                 Section {
                     Button("Rimuovi centralina", role: .destructive) { confirmRemove = true }
                 }

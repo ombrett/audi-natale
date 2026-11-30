@@ -36,6 +36,13 @@ Ricerca sul protocollo, con distinzione documentato / dedotto / da verificare: *
 
 Il firmware più vicino analizzato (TR2309) ha buffer da **400 LED** e scrive fuori memoria, in modo persistente, oltre quel limite. Un solo controller da 1600 LED non è dimostrato: probabilmente servono più centraline (es. 4 × 400). L'app non supera 400 finché non sarà dimostrato il contrario. Dettagli in [docs/PROTOCOL.md §5](docs/PROTOCOL.md).
 
+## Versione 3.5 — calibrazione colore per centralina
+
+- Centraline › impostazioni di una centralina › **Calibrazione colore**: ordine dei canali (RGB, GRB, …) e
+  guadagno per rosso/verde/blu, con prove R/G/B/W sulla sola centralina e "Rosso/Bianco su tutte" per confrontarle.
+- Si applica solo all'invio verso quella centralina (anche durante la scansione): anteprima, effetti e mappe non cambiano.
+- Le configurazioni salvate prima restano valide (calibrazione assente = neutra).
+
 ## Versione 3.3 — scansione rapida
 
 - **Codifica rapida** (predefinita, Scansione 3D › Codifica): ogni indirizzo ha un codice a peso costante

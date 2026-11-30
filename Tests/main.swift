@@ -398,6 +398,24 @@ do {
     check(maps.count == 1 && maps[0].leds.count == 800, "import: mappa esportata e sistemata si legge", "\(maps.first?.leds.count ?? 0) LED")
 } catch { check(false, "import: mappa esportata e sistemata si legge", "\(error)") }
 
+// MARK: Calibrazione colore per centralina
+do {
+    var cal = ColorCalibration()
+    check(cal.isIdentity && cal.apply(RGB(r: 200, g: 10, b: 30)) == RGB(r: 200, g: 10, b: 30), "calibrazione: neutra non cambia i colori")
+    cal.order = .grb
+    check(cal.apply(.red) == RGB(r: 0, g: 255, b: 0) && cal.apply(.green) == RGB(r: 255, g: 0, b: 0) && cal.apply(.blue) == .blue, "calibrazione: ordine GRB scambia rosso e verde")
+    cal = ColorCalibration(order: .rgb, red: 0.8, green: 1, blue: 0.5)
+    check(cal.apply(RGB(r: 255, g: 255, b: 255)) == RGB(r: 204, g: 255, b: 128), "calibrazione: guadagni per canale")
+    let allOrders = ColorCalibration.ChannelOrder.allCases.map { o -> Set<RGB> in
+        let c = ColorCalibration(order: o); return [c.apply(.red), c.apply(.green), c.apply(.blue)]
+    }
+    check(allOrders.allSatisfy { $0 == [RGB.red, .green, .blue] } && Set(ColorCalibration.ChannelOrder.allCases.map { ColorCalibration(order: $0).apply(RGB(r: 1, g: 2, b: 3)) }).count == 6,
+          "calibrazione: 6 ordini diversi, tutti permutazioni")
+    let old = #"{"id":"88C94CA4-53A9-4F7E-8DB8-70746D20CD31","name":"Centralina 1","bleName":"ISP-B0717F","ledCount":200,"order":0,"copiesPerPixel":2,"enabled":true,"tint":0}"#
+    let dec = try? JSONDecoder().decode(ControllerConfig.self, from: Data(old.utf8))
+    check(dec != nil && dec?.calibration == nil, "calibrazione: le centraline salvate prima si leggono ancora")
+}
+
 // MARK: Identità LED e multicentralina
 let cA = ControllerConfig(name: "A", bleName: "ISP-A", ledCount: 200, order: 0)
 let cB = ControllerConfig(name: "B", bleName: "ISP-B", ledCount: 400, order: 1)

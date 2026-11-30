@@ -29,6 +29,8 @@ struct ControllerConfig: Codable, Identifiable, Equatable {
     var enabled = true
     /// Colore distintivo nell'interfaccia (indice in una tavolozza).
     var tint: Int = 0
+    /// Calibrazione colore della striscia (nil = nessuna). Opzionale: le configurazioni salvate prima restano leggibili.
+    var calibration: ColorCalibration? = nil
 
     /// Prevista da un layout ma non ancora associata a un dispositivo Bluetooth.
     var isPlaceholder: Bool { peripheralID == nil && bleName.isEmpty }

@@ -209,10 +209,12 @@ final class ControllerLink: NSObject, ObservableObject, Identifiable {
 
     // MARK: Disegno (DOOD verificato, a finestra)
 
-    func apply(target: [RGB], mode: DIYMode = .static, speed: Int = 100) {
+    /// `calibration`: nil = quella salvata della centralina; passarne una per provarla senza salvarla.
+    func apply(target: [RGB], mode: DIYMode = .static, speed: Int = 100, calibration: ColorCalibration? = nil) {
         guard isReady else { return }
         let n = min(config.ledCount, IdealProtocol.maxSafeLEDs)
-        let t = Array(target.prefix(n)) + [RGB](repeating: .black, count: max(0, n - target.count))
+        var t = Array(target.prefix(n)) + [RGB](repeating: .black, count: max(0, n - target.count))
+        if let cal = calibration ?? config.calibration, !cal.isIdentity { t = t.map(cal.apply) }
         diyMode = mode
         diySpeed = min(max(speed, 1), 100)
         if transfer?.isRunning == true { queuedTarget = t; return }
