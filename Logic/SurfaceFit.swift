@@ -237,7 +237,17 @@ enum SurfaceFit {
                 if best == nil || r.cost < best!.cost { best = r }
             }
         }
-        guard var b = best else { return nil }
+        guard let b = best else { return nil }
+        return refine(scan: scan, surface: surface, phi: b.phi, t: b.t, prior: prior, penalty: penalty)
+    }
+
+    /// Rifinitura locale da una posa iniziale (ICP su tutti i punti + piccoli spostamenti che abbassano il costo).
+    static func refine(scan: [SIMD3<Double>], surface: Surface, phi: Double, t: SIMD3<Double>,
+                       prior: [[SIMD3<Double>]]? = nil, penalty: Penalty? = nil) -> Result? {
+        guard !scan.isEmpty, surface.count > 0 else { return nil }
+        let all = Array(scan.indices)
+        let prior = prior.flatMap { $0.count == scan.count ? $0 : nil }
+        var b = (phi: phi, t: t, cost: 0.0)
         // 2) Rifinitura su tutti i punti.
         b = icp(all, scan, surface, phi: b.phi, t: b.t, iterations: 25, scheduled: false, keep: 0.8, prior: prior, penalty: penalty)
         // 3) Il progetto ha scelto la zona giusta; da qui decide la carrozzeria (riferimento molto più debole,

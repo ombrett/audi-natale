@@ -49,6 +49,7 @@ struct Scan3DScreen: View {
     @State private var showSave = false
     @State private var position: ViewPosition = .unknown
     @State private var saving = false
+    @State private var referenceID: UUID?
 
     private let suggestions = ["Davanti", "Anteriore sinistro", "Lato sinistro", "Posteriore sinistro",
                                "Dietro", "Posteriore destro", "Lato destro", "Anteriore destro", "Dall'alto"]
@@ -87,6 +88,7 @@ struct Scan3DScreen: View {
             engine.window = settings.sendWindow
             engine.startSession()
             if viewName.isEmpty { viewName = nextSuggestion }
+            if referenceID == nil, let a = carMaps.active, a.isMeasured { referenceID = a.id }
         }
         .onDisappear {
             engine.cancel()
@@ -215,6 +217,15 @@ struct Scan3DScreen: View {
                         .buttonStyle(AccentButtonStyle(filled: false))
                 }
             }
+            Picker("Mappa di riferimento", selection: $referenceID) {
+                Text("Nessuna (appoggio per forma)").tag(UUID?.none)
+                ForEach(carMaps.maps.filter { $0.isMeasured }) { m in Text(m.name).tag(UUID?.some(m.id)) }
+            }
+            .pickerStyle(.menu)
+            Text(referenceID == nil
+                 ? "Con una mappa già giusta delle stesse centraline (es. quella sistemata) la nuova si appoggia confrontando i numeri dei LED: nessun lato scambiato, nessuno scivolamento."
+                 : "La nuova mappa si appoggia su questa usando i LED con lo stesso numero, poi si rifinisce sulla carrozzeria. La mappa di riferimento non viene modificata.")
+                .font(.caption2).foregroundStyle(Theme.textSecondary)
             if saving {
                 HStack { ProgressView(); Text("Aggancio le viste e appoggio i LED sulla carrozzeria…").font(.caption) }
             }
@@ -260,7 +271,8 @@ struct Scan3DScreen: View {
 
     private func saveMap() {
         saving = true
-        engine.makeMapAsync(name: mapName.isEmpty ? "Audi A1" : mapName) { map in
+        let ref = referenceID.flatMap { id in carMaps.maps.first { $0.id == id } }
+        engine.makeMapAsync(name: mapName.isEmpty ? "Audi A1" : mapName, reference: ref) { map in
             carMaps.save(map)
             saved = map.name
             saving = false

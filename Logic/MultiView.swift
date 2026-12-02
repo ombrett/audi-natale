@@ -122,8 +122,7 @@ enum MultiViewMapper {
     }
 
     /// RANSAC su coppie di LED in comune (ogni indirizzo può avere due copie a Y), poi minimi quadrati.
-    private static func solveView(_ shared: [(LEDKey, SIMD3<Double>)], _ reg: [LEDKey: [SIMD3<Double>]]) -> (pose: Pose, inliers: Int)? {
-        let tol = 0.08
+    static func solveView(_ shared: [(LEDKey, SIMD3<Double>)], _ reg: [LEDKey: [SIMD3<Double>]], tolerance tol: Double = 0.08) -> (pose: Pose, inliers: Int)? {
         func inliers(_ pose: Pose) -> [(SIMD3<Double>, SIMD3<Double>)] {
             var out: [(SIMD3<Double>, SIMD3<Double>)] = []
             for (k, p) in shared {
@@ -144,7 +143,7 @@ enum MultiViewMapper {
             let qi = qis[Int(rng.next() % UInt64(qis.count))], qj = qjs[Int(rng.next() % UInt64(qjs.count))]
             let dp = pj - pi, dq = qj - qi
             let lp = simd_length(SIMD2(dp.x, dp.z)), lq = simd_length(SIMD2(dq.x, dq.z))
-            guard lp > 0.25, abs(lp - lq) < 0.1, abs(dp.y - dq.y) < 0.1 else { continue }
+            guard lp > 0.25, abs(lp - lq) < max(0.1, tol), abs(dp.y - dq.y) < max(0.1, tol) else { continue }
             let phi = atan2(dq.z, dq.x) - atan2(dp.z, dp.x)
             let t = qi - SurfaceFit.rot(phi, pi)
             let cand = Pose(phi: phi, t: t)
@@ -186,16 +185,23 @@ enum MultiViewMapper {
         var onSurface: Int               // LED messi con il raggio sulla carrozzeria
         var fromDepth: Int               // LED messi con la profondità (raggio senza superficie)
         var fit: SurfaceFit.Result
+        /// LED in comune con la mappa di riferimento usati per l'appoggio (0 = appoggio per forma).
+        var referenceMatches = 0
         var summary: String {
             let linked = links.filter { $0.linked }.count
+            let ref = referenceMatches > 0 ? String(format: " · appoggiata sulla mappa di riferimento (%d LED)", referenceMatches) : ""
             return String(format: "%d/%d viste agganciate · %d LED sulla carrozzeria · %d dalla profondità · %@",
-                          linked, links.count, onSurface, fromDepth, fit.summary)
+                          linked, links.count, onSurface, fromDepth, fit.summary) + ref
         }
     }
 
     /// `positions`: da dove è stata fatta ogni vista; `copies`: LED fisici per indirizzo per centralina.
+    /// `reference`: posizioni già note (coordinate auto) per indirizzo, es. una mappa sistemata. Se la scansione
+    /// ne contiene abbastanza, si appoggia su quelle confrontando i numeri dei LED (nessuna ambiguità di forma),
+    /// poi una piccola rifinitura sulla carrozzeria.
     static func map(_ obs: [LEDObservation], positions: [Int: ViewPosition], surface: SurfaceFit.Surface,
-                    occupancy: SurfaceFit.Occupancy, copies: [UUID: Int], defaultCopies: Int = 2) -> Result? {
+                    occupancy: SurfaceFit.Occupancy, copies: [UUID: Int], defaultCopies: Int = 2,
+                    reference: [LEDKey: [SIMD3<Double>]]? = nil) -> Result? {
         let (poses, links) = register(obs)
         // Tutto nel riferimento della vista ancora.
         let moved: [LEDObservation] = obs.map { o in
@@ -224,7 +230,25 @@ enum MultiViewMapper {
             }
             return p / Double(cams.count)
         }
-        guard let fit = SurfaceFit.fit(scan: cloud, surface: surface, penalty: penalty) else { return nil }
+        var fit: SurfaceFit.Result?
+        var refMatches = 0
+        if let reference, !reference.isEmpty {
+            let keyed = moved.compactMap { o in o.point.map { (o.key, $0) } }.filter { reference[$0.0] != nil }
+            if keyed.count >= 15, let r = solveView(keyed, reference, tolerance: 0.25), r.inliers >= max(15, keyed.count / 4) {
+                refMatches = r.inliers
+                // Rifinitura sulla carrozzeria, trattenuta vicino alla posa trovata con il riferimento.
+                let p0 = r.pose
+                let hold: SurfaceFit.Penalty = { phi, t in
+                    var d = phi - p0.phi
+                    while d > .pi { d -= 2 * .pi }
+                    while d < -.pi { d += 2 * .pi }
+                    return 0.05 * min(simd_distance(t, p0.t), 1) + 0.1 * abs(d) + (penalty?(phi, t) ?? 0)
+                }
+                fit = SurfaceFit.refine(scan: cloud, surface: surface, phi: p0.phi, t: p0.t, penalty: hold)
+            }
+        }
+        if fit == nil { fit = SurfaceFit.fit(scan: cloud, surface: surface, penalty: penalty) }
+        guard let fit else { return nil }
         let a = fit.alignment
         func toCar(_ p: SIMD3<Double>) -> SIMD3<Double> { a.toCar(p) }
         func dirToCar(_ d: SIMD3<Double>) -> SIMD3<Double> { a.toCar(d) - a.toCar(.zero) }
@@ -266,7 +290,14 @@ enum MultiViewMapper {
             }
         }
         leds.sort { $0.key < $1.key }
-        return Result(leds: leds, observations: carObs, links: links, onSurface: onSurface, fromDepth: fromDepth, fit: fit)
+        return Result(leds: leds, observations: carObs, links: links, onSurface: onSurface, fromDepth: fromDepth, fit: fit, referenceMatches: refMatches)
+    }
+
+    /// Posizioni per indirizzo di una mappa (coordinate auto), da usare come riferimento.
+    static func reference(from map: CarMap) -> [LEDKey: [SIMD3<Double>]] {
+        var out: [LEDKey: [SIMD3<Double>]] = [:]
+        for l in map.leds { out[l.key, default: []].append(map.carPosition(l)) }
+        return out
     }
 
     static func median(_ pts: [SIMD3<Double>]) -> SIMD3<Double> { SurfaceFit.median3(pts) }
