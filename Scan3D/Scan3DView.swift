@@ -47,6 +47,8 @@ struct Scan3DScreen: View {
     @State private var mapName = ""
     @State private var saved: String?
     @State private var showSave = false
+    @State private var position: ViewPosition = .unknown
+    @State private var saving = false
 
     private let suggestions = ["Davanti", "Anteriore sinistro", "Lato sinistro", "Posteriore sinistro",
                                "Dietro", "Posteriore destro", "Lato destro", "Anteriore destro", "Dall'alto"]
@@ -124,9 +126,14 @@ struct Scan3DScreen: View {
 
     private var controlCard: some View {
         Card(title: "Vista successiva", systemImage: "figure.walk.motion") {
-            TextField("Nome vista", text: $viewName).textFieldStyle(.roundedBorder)
-            Text("Suggerita: \(nextSuggestion). Posizionati lì, a 2–4 m dall'auto, e tieni il telefono fermo (meglio appoggiato) per tutta la sequenza.")
-                .font(.caption).foregroundStyle(Theme.textSecondary)
+            Picker("Da dove inquadri?", selection: $position) {
+                ForEach(ViewPosition.allCases) { Text($0 == .unknown ? "Scegli da dove inquadri…" : $0.label).tag($0) }
+            }
+            .pickerStyle(.menu)
+            Text(position == .unknown
+                 ? "Indica dove sei DAVVERO rispetto all'auto (guardandola): serve a non scambiare destra e sinistra."
+                 : "Mettiti \(position.label.lowercased()) a 2–4 m, telefono fermo. Inquadra anche un pezzo già scansionato: le viste si agganciano tra loro con i LED in comune.")
+                .font(.caption).foregroundStyle(position == .unknown ? Theme.warning : Theme.textSecondary)
             Picker("Scatto", selection: $shutterIndex) {
                 ForEach(shutters.indices, id: \.self) { Text(shutters[$0].0).tag($0) }
             }.pickerStyle(.segmented)
@@ -149,11 +156,11 @@ struct Scan3DScreen: View {
             default:
                 Button {
                     saved = nil
-                    engine.scanView(name: viewName.isEmpty ? nextSuggestion : viewName,
+                    engine.scanView(name: position.label, position: position,
                                     color: colors[colorIndex].1, shutter: shutters[shutterIndex].1)
                 } label: { Label("Scansiona questa vista", systemImage: "camera.metering.matrix") }
                     .buttonStyle(AccentButtonStyle())
-                    .enabled(!hub.readyEnabled.isEmpty && engine.trackingGood)
+                    .enabled(!hub.readyEnabled.isEmpty && engine.trackingGood && position != .unknown)
                 if case .failed(let reason) = engine.phase { Text(reason).font(.caption).foregroundStyle(Theme.danger) }
                 if hub.readyEnabled.isEmpty {
                     Text("Collega almeno una centralina (sezione Centraline).").font(.caption).foregroundStyle(Theme.warning)
@@ -178,7 +185,7 @@ struct Scan3DScreen: View {
             let url = CarSurface.modelURL
             DispatchQueue.global(qos: .utility).async { _ = CarSurface.shared.grid(url) }   // pronta per l'allineamento
         }
-        .onChange(of: engine.views.count) { _ in viewName = nextSuggestion }
+        .onChange(of: engine.views.count) { _ in viewName = nextSuggestion; position = .unknown }
     }
 
     private var coverageCard: some View {
@@ -202,11 +209,14 @@ struct Scan3DScreen: View {
                     Label("Salva mappa", systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(AccentButtonStyle())
-                .enabled(!engine.reconstructed.isEmpty && !engine.phase.isBusy)
+                .enabled(!engine.reconstructed.isEmpty && !engine.phase.isBusy && !saving)
                 if let active = carMaps.active, active.isMeasured, engine.views.isEmpty {
                     Button("Continua mappa") { engine.resume(from: active) }
                         .buttonStyle(AccentButtonStyle(filled: false))
                 }
+            }
+            if saving {
+                HStack { ProgressView(); Text("Aggancio le viste e appoggio i LED sulla carrozzeria…").font(.caption) }
             }
             if let saved { Label("Salvata: \(saved)", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Theme.ok) }
         }
@@ -223,7 +233,10 @@ struct Scan3DScreen: View {
                         Text(v.name).font(.subheadline)
                         Text("\(v.detections) punti · \(v.decoded) identificati · \(v.depthPoints) con profondità · mosso \(Int(v.movedCm)) cm")
                             .font(.caption2).foregroundStyle(Theme.textSecondary)
-                        if !v.note.isEmpty { Text(v.note).font(.caption2).foregroundStyle(Theme.warning) }
+                        if !v.note.isEmpty {
+                            Text(v.note).font(.caption2)
+                                .foregroundStyle(v.note.hasPrefix("Non agganciata") || !v.accepted ? Theme.warning : Theme.ok)
+                        }
                     }
                     Spacer()
                     Button { engine.removeView(v.id) } label: { Image(systemName: "trash") }.foregroundStyle(Theme.textSecondary)
@@ -246,8 +259,11 @@ struct Scan3DScreen: View {
     }
 
     private func saveMap() {
-        let map = engine.makeMap(name: mapName.isEmpty ? "Audi A1" : mapName)
-        carMaps.save(map)
-        saved = map.name
+        saving = true
+        engine.makeMapAsync(name: mapName.isEmpty ? "Audi A1" : mapName) { map in
+            carMaps.save(map)
+            saved = map.name
+            saving = false
+        }
     }
 }

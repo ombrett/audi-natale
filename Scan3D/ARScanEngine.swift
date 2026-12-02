@@ -29,6 +29,7 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         var movedCm: Double
         var accepted: Bool
         var note: String
+        var position: ViewPosition = .unknown
     }
 
     @Published private(set) var phase: Phase = .idle
@@ -101,8 +102,13 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: Una vista
 
-    func scanView(name: String, color: RGB, shutter: Double) {
+    /// Da dove è fatta ogni vista (serve ad appoggiare la mappa senza scambiare i lati).
+    private var viewPositions: [Int: ViewPosition] = [:]
+    private var pendingPosition: ViewPosition = .unknown
+
+    func scanView(name: String, position: ViewPosition = .unknown, color: RGB, shutter: Double) {
         guard !phase.isBusy else { return }
+        pendingPosition = position
         // Si scansiona con le centraline pronte: con l'auto montata a metà le altre restano fuori
         // e si aggiungono più avanti con "Completa una mappa".
         codebook = hub.scanCodebook
@@ -241,7 +247,9 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
                 let accepted = moved <= 5 && cam != nil
                 let note = cam == nil ? "Posa AR assente" : (moved > 5 ? String(format: "Telefono mosso di %.0f cm: vista scartata, ripeti tenendolo fermo.", moved) : "")
                 self.views.append(ViewRecord(id: viewIndex, name: name, detections: points.count, decoded: decoded,
-                                             depthPoints: depthCount, movedCm: moved, accepted: accepted, note: note))
+                                             depthPoints: depthCount, movedCm: moved, accepted: accepted, note: note,
+                                             position: self.pendingPosition))
+                if accepted { self.viewPositions[viewIndex] = self.pendingPosition }
                 if accepted { self.observations += obs }
                 self.recompute()
                 self.elapsed = Date().timeIntervalSince(self.startedAt)
@@ -261,6 +269,7 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func recompute() {
+        relink()
         let obs = observations
         let maxCopies = max(copies.values.max() ?? 2, 1)
         let result = LEDReconstructor.reconstruct(obs, maxCopies: maxCopies)
@@ -271,7 +280,40 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
-    /// Mappa pronta da salvare.
+    /// Aggancio delle viste tramite i LED in comune: aggiorna la nota di ogni vista (come le Twinkly, che chiedono
+    /// di includere sempre una parte già scansionata).
+    private func relink() {
+        let links = MultiViewMapper.register(observations).links
+        for l in links {
+            guard let i = views.firstIndex(where: { $0.id == l.view && $0.accepted }) else { continue }
+            views[i].note = l.note
+        }
+    }
+
+    /// Mappa pronta da salvare, calcolata in background (aggancio viste, appoggio sul modello, raggi sulla carrozzeria).
+    func makeMapAsync(name: String, completion: @escaping (CarMap) -> Void) {
+        let obs = observations
+        let positions = viewPositions
+        let copies = self.copies
+        let url = CarSurface.modelURL
+        let fallback = { self.makeMap(name: name) }
+        let viewCount = views.filter { $0.accepted }.count
+        DispatchQueue.global(qos: .userInitiated).async {
+            if let grid = CarSurface.shared.grid(url), let occ = CarSurface.shared.occupancy(url),
+               let r = MultiViewMapper.map(obs, positions: positions, surface: grid, occupancy: occ, copies: copies) {
+                var map = CarMap(name: name, leds: r.leds)
+                map.alignment = CarAlignment()
+                map.observations = r.observations
+                map.viewCount = viewCount
+                map.alignmentInfo = "Mappatura multi-vista: " + r.summary
+                DispatchQueue.main.async { completion(map) }
+            } else {
+                DispatchQueue.main.async { completion(fallback()) }
+            }
+        }
+    }
+
+    /// Mappa pronta da salvare (metodo precedente: ricostruzione per profondità + allineamento).
     func makeMap(name: String) -> CarMap {
         let leds = reconstructed.map { PhysicalLED(key: $0.key, world: $0.position, confidence: $0.confidence, views: $0.views) }
         var map = CarMap(name: name, leds: leds)

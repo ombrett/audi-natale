@@ -5,6 +5,7 @@ import Foundation
 final class CarSurface {
     static let shared = CarSurface()
     private var cache: (url: URL, grid: SurfaceFit.Surface)?
+    private var occCache: (url: URL, occ: SurfaceFit.Occupancy)?
     private let lock = NSLock()
 
     static var modelURL: URL? {
@@ -20,15 +21,24 @@ final class CarSurface {
         if let c = cache, c.url == url { return c.grid }
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
               let model = try? GLTFModel.load(data, skipNode: CarModelFactory.isLEDMarker) else { return nil }
-        let exterior = model.parts.filter { p in
+        // Solo dove un LED può stare: niente vetri, fari, ruote (così l'appoggio e i raggi non finiscono sul vetro).
+        var exterior = model.parts.filter { p in
             guard let m = p.material, model.materials.indices.contains(m) else { return true }
-            let n = model.materials[m].name.lowercased()
-            return !n.contains("interior") && !n.contains("undercarrier") && !n.contains("rotor") && !n.contains("caliper")
+            return SurfaceFit.isLEDSurface(material: model.materials[m].name)
         }
+        if exterior.isEmpty { exterior = model.parts }
         let pts = SurfaceFit.sample(triangles: exterior.map { ($0.positions, $0.indices) })
         let g = SurfaceFit.Surface(pts)
         cache = (url, g)
+        occCache = (url, SurfaceFit.Occupancy(pts))
         return g
+    }
+
+    /// Voxel della superficie per tracciare i raggi (costruiti insieme alla griglia).
+    func occupancy(_ url: URL?) -> SurfaceFit.Occupancy? {
+        guard grid(url) != nil else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        return occCache?.url == url ? occCache?.occ : nil
     }
 
     /// Allinea in background e restituisce sul thread principale.

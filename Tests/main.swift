@@ -1215,6 +1215,77 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
     check(MapCoverage.missingDesignPoints(halfMap, controllers: halfCtrls, design: lay.points).count == 800, "metà auto: punti di progetto ancora da mappare")
 }
 
+// MARK: Mappatura multi-vista come le Twinkly (3.6)
+check(ViewPosition(name: "Lato destro") == .right && ViewPosition(name: "boh") == .unknown && ViewPosition.right.bearing == .pi / 2,
+      "multi-vista: posizioni delle viste")
+if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600.glb"),
+   let layData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600.json"),
+   let model = try? GLTFModel.load(glbData, skipNode: { $0.hasPrefix("LED_") }),
+   let lay = try? LEDLayoutImport.parse(layData) {
+    let body = model.parts.filter { p in
+        guard let m = p.material, model.materials.indices.contains(m) else { return true }
+        return SurfaceFit.isLEDSurface(material: model.materials[m].name)
+    }
+    let samples = SurfaceFit.sample(triangles: body.map { ($0.positions, $0.indices) })
+    let surf = SurfaceFit.Surface(samples)
+    let occ = SurfaceFit.Occupancy(samples)
+    let ctrls = (0..<4).map { ControllerConfig(name: "P\($0)", bleName: "m\($0)", ledCount: 200, order: $0) }
+    // LED veri: punti di progetto di due centraline appoggiati sulla carrozzeria (come montati).
+    var truth: [(LEDKey, SIMD3<Double>)] = []
+    for p in lay.points where p.controller == 1 || p.controller == 2 {
+        if let q = surf.fine.nearest(p.position, maxDistance: 0.06)?.point { truth.append((LEDKey(controller: ctrls[p.controller].id, pixel: p.pixel), q)) }
+    }
+    var rr = SplitMix(seed: 99)
+    func u() -> Double { Double(rr.next() % 1_000_000) / 1_000_000 }
+    func gauss() -> Double { (u() + u() + u() + u() - 2) * 1.73 }
+    let positions: [ViewPosition] = [.front, .frontRight, .right, .rearRight, .rear, .rearLeft, .left, .frontLeft]
+    var obs: [LEDObservation] = []
+    var seen = Set<Int>()
+    var hints: [Int: ViewPosition] = [:]
+    let basePhi = 2.4, baseT = SIMD3<Double>(1.7, -1.1, -2.3)
+    for (v, pos) in positions.enumerated() {
+        let b = pos.bearing!
+        let cam = SIMD3<Double>(3.6 * cos(b), 1.5, 3.6 * sin(b))
+        let fwd = simd_normalize(SIMD3<Double>(0, 0.6, 0) - cam)
+        // Ogni vista ha il suo "salto" di tracciamento AR (molto peggio del reale): rotazione e spostamento propri.
+        let phi = basePhi + (u() - 0.5) * 0.3
+        let tv = baseT + SIMD3(u() - 0.5, (u() - 0.5) * 0.1, u() - 0.5) * 2.4
+        func w(_ p: SIMD3<Double>) -> SIMD3<Double> { SurfaceFit.rot(phi, p) + tv }
+        hints[v] = pos
+        for (i, (k, p)) in truth.enumerated() {
+            let d = simd_normalize(p - cam)
+            guard simd_dot(d, fwd) > cos(0.6) else { continue }
+            // Visibile solo se il primo punto colpito è il LED stesso.
+            guard let h = SurfaceFit.cast(origin: cam, direction: d, occupancy: occ, surface: surf), simd_distance(h, p) < 0.05 else { continue }
+            seen.insert(i)
+            let nd = simd_normalize(d + SIMD3(gauss(), gauss(), gauss()) * 0.003)
+            let dist = simd_distance(p, cam) + gauss() * 0.015 + (u() < 0.1 ? 0.3 : 0)
+            obs.append(LEDObservation(key: k, view: v, point: w(cam + nd * dist), ray: Ray(origin: w(cam), direction: SurfaceFit.rot(phi, nd)), weight: 1))
+        }
+    }
+    let t0 = Date()
+    if let res = MultiViewMapper.map(obs, positions: hints, surface: surf, occupancy: occ, copies: [:]) {
+        var errs: [Double] = []
+        for i in seen {
+            let (k, p) = truth[i]
+            let d = res.leds.filter { $0.key == k }.map { simd_distance($0.world, p) }.min() ?? 9
+            errs.append(d)
+        }
+        errs.sort()
+        let med = errs[errs.count / 2], found = errs.filter { $0 < 0.05 }.count
+        let linked = res.links.filter { $0.linked }.count
+        check(linked == positions.count && med < 0.03 && Double(found) >= 0.9 * Double(seen.count),
+              "multi-vista: 8 viste con tracciamento AR saltato, LED al posto giusto",
+              String(format: "%d/%d viste agganciate · errore mediano %.1f cm · %d/%d LED entro 5 cm · %.1f s", linked, positions.count, med * 100, found, seen.count, Date().timeIntervalSince(t0)))
+        check(res.leds.allSatisfy { (surf.fine.nearest($0.world, maxDistance: 0.05)) != nil }, "multi-vista: tutti i LED sulla carrozzeria, nessuno sui vetri", res.summary)
+    } else { check(false, "multi-vista: mappatura") }
+    // Una vista senza LED in comune non si aggancia e lo dice.
+    let lone = obs.filter { $0.view == 0 }.prefix(5).map { o -> LEDObservation in var c = o; c.view = 42; c.key = LEDKey(controller: UUID(), pixel: 0); return c }
+    let reg = MultiViewMapper.register(obs + lone)
+    check(reg.links.first { $0.view == 42 }?.linked == false && reg.links.first { $0.view == 42 }?.note.contains("Non agganciata") == true,
+          "multi-vista: vista senza LED in comune segnalata")
+}
+
 print("\n\(passed) superati, \(failures) falliti")
 if let dir = CommandLine.arguments.dropFirst().first {
     try? "\(passed) superati, \(failures) falliti\n".write(toFile: dir + "/logic-summary.txt", atomically: true, encoding: .utf8)
