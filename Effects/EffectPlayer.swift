@@ -56,7 +56,13 @@ final class EffectPlayer: ObservableObject {
     private var displayTimer: Timer?
     private var startTime = CACurrentMediaTime()
     private var itemStart = CACurrentMediaTime()
-    private var liveRunning = false
+    private var liveRunning = false {
+        // Con lo schermo bloccato iOS sospenderebbe l'app: mentre si invia all'auto la si tiene viva.
+        didSet {
+            guard liveRunning != oldValue else { return }
+            if liveRunning { BackgroundKeepAlive.shared.start() } else { BackgroundKeepAlive.shared.stop() }
+        }
+    }
     private var frameTimes: [Double] = []
     var brightness = 60
     var window = 6

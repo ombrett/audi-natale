@@ -4,14 +4,16 @@ struct SettingsView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var ideal: IdealController
     @State private var confirmReset = false
+    @AppStorage(BackgroundKeepAlive.settingKey) private var keepAlive = true
 
     var body: some View {
         Form {
             Section {
                 Stepper("Luminosità LED: \(settings.diyBrightness)%", value: $settings.diyBrightness, in: 1...100, step: 5)
                 Stepper("Finestra di invio: \(settings.sendWindow)", value: $settings.sendWindow, in: 1...8)
+                Toggle("Continua con lo schermo bloccato", isOn: $keepAlive)
             } header: { Text("Invio alle centraline") } footer: {
-                Text("Valgono per Effetti, Live e Scansione. Finestra 6 = circa 72 comandi/s per centralina, misurato su ISP-B0717F.")
+                Text("Valgono per Effetti, Live e Scansione. Finestra 6 = circa 72 comandi/s per centralina, misurato su ISP-B0717F. Con \"Continua con lo schermo bloccato\" gli effetti inviati all'auto proseguono anche bloccando il telefono (l'app resta attiva con un audio silenzioso che non interrompe la musica; consuma un po' più di batteria).")
             }
             Section {
                 NavigationLink { BluetoothLabView() } label: { Label("Bluetooth Lab (diagnostica, HEX, log)", systemImage: "antenna.radiowaves.left.and.right") }
