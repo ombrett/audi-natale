@@ -53,7 +53,11 @@ struct StudioView: View {
         }
         .background(Theme.background.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .sheet(isPresented: $ui.showPresetPicker) { PresetPicker() }
+        .sheet(isPresented: $ui.showPresetPicker) {
+            PresetPicker(current: player.clip?.id) { p in play(p) }
+                .presentationDetents([.medium, .large])
+                .backgroundInteractionUpToMedium()
+        }
         .sheet(isPresented: $showTuning) { TuningSheet().presentationDetents([.height(430)]) }
         .onAppear(perform: refreshZones)
         .onChange(of: carMaps.activeID) { _ in refreshZones() }
@@ -182,7 +186,7 @@ struct StudioView: View {
                 Button {
                     if player.isPlaying { player.pause() }
                     else if player.hasContent { player.resume() }
-                    else if let first = AdaptiveEffects.presets.first { player.play(clip: first) }
+                    else if let last = lastPreset ?? AdaptiveEffects.presets.first { play(last) }
                 } label: {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 22))
                         .frame(width: 36, height: 36)
@@ -190,6 +194,12 @@ struct StudioView: View {
                 .buttonStyle(.plain)
                 .disabled(map == nil)
                 .accessibilityIdentifier("studio-play")
+                Button { step(-1) } label: { Image(systemName: "backward.end.fill").font(.system(size: 15)).frame(width: 26, height: 36) }
+                    .buttonStyle(.plain).disabled(map == nil)
+                    .accessibilityIdentifier("studio-prev")
+                Button { step(1) } label: { Image(systemName: "forward.end.fill").font(.system(size: 15)).frame(width: 26, height: 36) }
+                    .buttonStyle(.plain).disabled(map == nil)
+                    .accessibilityIdentifier("studio-next")
                 Button { ui.showPresetPicker = true } label: {
                     HStack(spacing: 4) {
                         Text(presetName).font(.system(size: 17, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
@@ -224,6 +234,28 @@ struct StudioView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
+    }
+
+    /// Ordine di scorrimento: prima le varianti ottimizzate, poi i 60 preset (come nell'elenco).
+    private var presetOrder: [AdaptiveEffects.Preset] { adaptiveY.variants + AdaptiveEffects.presets }
+
+    private var lastPreset: AdaptiveEffects.Preset? {
+        guard let id = UserDefaults.standard.string(forKey: "lastPresetID") else { return nil }
+        return presetOrder.first { $0.id == id }
+    }
+
+    /// Riproduce un preset e lo ricorda (alla riapertura si riparte da lì, non dal primo).
+    private func play(_ p: AdaptiveEffects.Preset) {
+        player.play(clip: p)
+        UserDefaults.standard.set(p.id, forKey: "lastPresetID")
+    }
+
+    /// Preset precedente/successivo senza aprire l'elenco.
+    private func step(_ d: Int) {
+        let list = presetOrder
+        guard !list.isEmpty else { return }
+        let cur = player.clip.flatMap { c in list.firstIndex { $0.id == c.id } } ?? (d > 0 ? -1 : 0)
+        play(list[(cur + d + list.count) % list.count])
     }
 
     @ViewBuilder private var liveNote: some View {
@@ -478,25 +510,35 @@ struct AxisGizmo: View {
 
 /// Scelta del preset: i 60 adattivi a un tocco.
 struct PresetPicker: View {
-    @EnvironmentObject var player: EffectPlayer
+    /// Non osserva il player (che si aggiorna 30 volte al secondo): l'elenco non si ricarica mentre scorri.
+    let current: String?
+    let onPick: (AdaptiveEffects.Preset) -> Void
     @EnvironmentObject var adaptiveY: AdaptiveYStore
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
+    @State private var selected: String?
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    AdaptiveYStatus()
-                }
-                if !adaptiveY.variants.isEmpty && search.isEmpty {
+            ScrollViewReader { proxy in
+                List {
                     Section {
-                        ForEach(adaptiveY.variants) { p in presetRow(p) }
-                    } header: { Text("Varianti ottimizzate per la tua auto") }
+                        AdaptiveYStatus()
+                    }
+                    if !adaptiveY.variants.isEmpty && search.isEmpty {
+                        Section {
+                            ForEach(adaptiveY.variants) { p in presetRow(p) }
+                        } header: { Text("Varianti ottimizzate per la tua auto") }
+                    }
+                    Section {
+                        ForEach(AdaptiveEffects.presets.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { p in presetRow(p) }
+                    } header: { Text("60 preset") }
                 }
-                Section {
-                ForEach(AdaptiveEffects.presets.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { p in presetRow(p) }
-                } header: { Text("60 preset") }
+                .onAppear {
+                    selected = current
+                    // Si apre sull'effetto in riproduzione, non in cima.
+                    if let current { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { proxy.scrollTo(current, anchor: .center) } }
+                }
             }
             .searchable(text: $search)
             .scrollContentBackground(.hidden)
@@ -508,23 +550,25 @@ struct PresetPicker: View {
     }
 
     private func presetRow(_ p: AdaptiveEffects.Preset) -> some View {
-                    Button {
-                        player.play(clip: p)
-                        dismiss()
-                    } label: {
-                        HStack {
-                            Text(p.name).foregroundStyle(player.clip?.id == p.id ? Theme.accent : Theme.textPrimary)
-                            Spacer()
-                            if let a = adaptiveY.analysis(for: p.id) {
-                                if AdaptiveYStore.isVariant(p.id), let o = adaptiveY.reports[AdaptiveYStore.baseID(p.id)]?.original {
-                                    Text("\(o.score)→").font(Theme.monoSmall).foregroundStyle(Theme.textSecondary)
-                                }
-                                ScoreChip(score: a.score)
-                            }
-                            Text(String(format: "%4.1f s%@", p.duration, p.loop ? " ⟲" : "")).font(Theme.monoSmall).foregroundStyle(Theme.textSecondary)
-                        }
+        Button {
+            // Tocca per provarlo: l'elenco resta aperto (a metà schermo si vede l'auto), "Chiudi" per uscire.
+            selected = p.id
+            onPick(p)
+        } label: {
+            HStack {
+                Text(p.name).foregroundStyle(selected == p.id ? Theme.accent : Theme.textPrimary)
+                Spacer()
+                if let a = adaptiveY.analysis(for: p.id) {
+                    if AdaptiveYStore.isVariant(p.id), let o = adaptiveY.reports[AdaptiveYStore.baseID(p.id)]?.original {
+                        Text("\(o.score)→").font(Theme.monoSmall).foregroundStyle(Theme.textSecondary)
                     }
-                    .accessibilityIdentifier("preset-\(p.id)")
+                    ScoreChip(score: a.score)
+                }
+                Text(String(format: "%4.1f s%@", p.duration, p.loop ? " ⟲" : "")).font(Theme.monoSmall).foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .id(p.id)
+        .accessibilityIdentifier("preset-\(p.id)")
     }
 }
 
@@ -566,5 +610,12 @@ struct TuningSheet: View {
             HStack { Text(t); Spacer(); Text(label).font(Theme.monoSmall) }
             Slider(value: v, in: r)
         }
+    }
+}
+
+private extension View {
+    /// A metà schermo l'auto resta visibile e toccabile dietro l'elenco (iOS 16.4+).
+    @ViewBuilder func backgroundInteractionUpToMedium() -> some View {
+        if #available(iOS 16.4, *) { presentationBackgroundInteraction(.enabled(upThrough: .medium)) } else { self }
     }
 }
