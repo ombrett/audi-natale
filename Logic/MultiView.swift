@@ -236,13 +236,13 @@ enum MultiViewMapper {
             let keyed = moved.compactMap { o in o.point.map { (o.key, $0) } }.filter { reference[$0.0] != nil }
             if keyed.count >= 15, let r = solveView(keyed, reference, tolerance: 0.25), r.inliers >= max(15, keyed.count / 4) {
                 refMatches = r.inliers
-                // Rifinitura sulla carrozzeria, trattenuta vicino alla posa trovata con il riferimento.
+                // Rifinitura sulla carrozzeria: libera entro 15 cm e 3° dalla posa del riferimento, oltre costa (niente scivolamenti grandi).
                 let p0 = r.pose
                 let hold: SurfaceFit.Penalty = { phi, t in
                     var d = phi - p0.phi
                     while d > .pi { d -= 2 * .pi }
                     while d < -.pi { d += 2 * .pi }
-                    return 0.05 * min(simd_distance(t, p0.t), 1) + 0.1 * abs(d) + (penalty?(phi, t) ?? 0)
+                    return 0.05 * min(max(0, simd_distance(t, p0.t) - 0.15), 1) + 0.1 * max(0, abs(d) - 0.05) + (penalty?(phi, t) ?? 0)
                 }
                 fit = SurfaceFit.refine(scan: cloud, surface: surface, phi: p0.phi, t: p0.t, penalty: hold)
             }

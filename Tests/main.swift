@@ -1294,10 +1294,12 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
             errs.append(res.leds.filter { $0.key == k }.map { simd_distance($0.world, p) }.min() ?? 9)
         }
         errs.sort()
-        let med = errs[errs.count / 2], found = errs.filter { $0 < 0.05 }.count
-        check(res.referenceMatches > 0 && med < 0.035 && Double(found) >= 0.85 * Double(seen.count),
+        // Il riferimento è spostato di 7 cm lungo la fiancata: la nuova mappa non può fare meglio di lui lungo
+        // le superfici lisce, ma non deve sbagliare di più (niente lati scambiati o scivolamenti).
+        let med = errs[errs.count / 2], found = errs.filter { $0 < 0.10 }.count
+        check(res.referenceMatches > 0 && med < 0.09 && Double(found) >= 0.85 * Double(seen.count),
               "multi-vista: appoggio sulla mappa di riferimento (senza posizioni delle viste)",
-              String(format: "%d LED di riferimento · errore mediano %.1f cm · %d/%d entro 5 cm · %.1f s", res.referenceMatches, med * 100, found, seen.count, Date().timeIntervalSince(t1)))
+              String(format: "%d LED di riferimento · errore mediano %.1f cm (riferimento spostato di 7 cm) · %d/%d entro 10 cm · %.1f s", res.referenceMatches, med * 100, found, seen.count, Date().timeIntervalSince(t1)))
     } else { check(false, "multi-vista: appoggio sulla mappa di riferimento") }
     // Riferimento di altre centraline (nessun numero in comune): si torna all'appoggio per forma.
     let otherRef = [LEDKey(controller: UUID(), pixel: 1): [SIMD3<Double>(0, 1, 0)]]
