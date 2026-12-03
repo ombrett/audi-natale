@@ -296,13 +296,12 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
     /// Mappa pronta da salvare, calcolata in background (aggancio viste, appoggio sul modello, raggi sulla carrozzeria).
     func makeMapAsync(name: String, reference: CarMap? = nil, completion: @escaping (CarMap) -> Void) {
         let obs = observations
-        let ref = reference.map { MultiViewMapper.reference(from: $0) }
+        let ref = reference.map { MultiViewMapper.reference(from: $0) } ?? self.reference
         let positions = viewPositions
         let copies = self.copies
         let url = CarSurface.modelURL
         let fallback = { self.makeMap(name: name) }
         let viewCount = views.filter { $0.accepted }.count
-        let reference = self.reference
         DispatchQueue.global(qos: .userInitiated).async {
             if let grid = CarSurface.shared.grid(url), let occ = CarSurface.shared.occupancy(url),
                let r = MultiViewMapper.map(obs, positions: positions, surface: grid, occupancy: occ, copies: copies, reference: ref) {

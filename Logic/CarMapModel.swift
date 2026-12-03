@@ -42,12 +42,6 @@ struct CarMap: Codable, Identifiable, Equatable {
 
     func carPosition(_ led: PhysicalLED) -> SIMD3<Double> { alignment.toCar(led.world) }
 
-    /// Posizioni sull'auto per indirizzo (tutte le copie), per usare questa mappa come riferimento.
-    var referencePositions: [LEDKey: [SIMD3<Double>]] {
-        var out: [LEDKey: [SIMD3<Double>]] = [:]
-        for l in leds { out[l.key, default: []].append(carPosition(l)) }
-        return out
-    }
 
     var effectPoints: [EffectPoint] { leds.map { EffectPoint(key: $0.key, position: carPosition($0)) } }
 

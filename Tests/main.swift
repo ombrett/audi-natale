@@ -1323,7 +1323,7 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
         errs.sort()
         let med = errs[errs.count / 2], found = errs.filter { $0 < 0.06 }.count
         let linked = res.links.filter { $0.linked }.count
-        check(res.usedReference && linked == positions.count && med < 0.045 && Double(found) >= 0.9 * Double(seen.count),
+        check(res.referenceMatches > 0 && linked == positions.count && med < 0.045 && Double(found) >= 0.9 * Double(seen.count),
               "multi-vista: con mappa di riferimento imprecisa, senza posizioni delle viste",
               String(format: "%d/%d agganciate · errore mediano %.1f cm · %d/%d entro 6 cm · %.1f s", linked, positions.count, med * 100, found, seen.count, Date().timeIntervalSince(t1)))
     } else { check(false, "multi-vista: con mappa di riferimento") }

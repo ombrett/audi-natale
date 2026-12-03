@@ -157,7 +157,7 @@ enum MultiViewMapper {
     }
 
     /// RANSAC su coppie di LED in comune (ogni indirizzo può avere due copie a Y), poi minimi quadrati.
-    static func solveView(_ shared: [(LEDKey, SIMD3<Double>)], _ reg: [LEDKey: [SIMD3<Double>]], tolerance tol: Double = 0.08) -> (pose: Pose, inliers: Int)? {
+    static func solveView(_ shared: [(LEDKey, SIMD3<Double>)], _ reg: [LEDKey: [SIMD3<Double>]], tolerance tol: Double = 0.08, identityFirst: Bool = true) -> (pose: Pose, inliers: Int)? {
         func inliers(_ pose: Pose) -> [(SIMD3<Double>, SIMD3<Double>)] {
             var out: [(SIMD3<Double>, SIMD3<Double>)] = []
             for (k, p) in shared {
@@ -237,9 +237,23 @@ enum MultiViewMapper {
     static func map(_ obs: [LEDObservation], positions: [Int: ViewPosition], surface: SurfaceFit.Surface,
                     occupancy: SurfaceFit.Occupancy, copies: [UUID: Int], defaultCopies: Int = 2,
                     reference: [LEDKey: [SIMD3<Double>]]? = nil) -> Result? {
-        let (poses, links) = register(obs)
-        // Tutto nel riferimento della vista ancora.
-        let moved: [LEDObservation] = obs.map { o in
+        // Con una mappa di riferimento che condivide abbastanza LED: ogni vista si aggancia da sola a quella
+        // (o a viste già agganciate), quindi anche viste che non si vedono tra loro finiscono al posto giusto.
+        let obsKeys = Set(obs.map { $0.key })
+        var seeded = false
+        var (poses, links) = (([Int: Pose]()), [ViewLink]())
+        var source = obs
+        if let reference, reference.keys.filter({ obsKeys.contains($0) }).count >= minShared {
+            let r = register(obs, seed: reference)
+            if r.links.contains(where: { $0.linked }) {
+                seeded = true
+                (poses, links) = (r.poses, r.links)
+                source = obs.filter { r.poses[$0.view] != nil }   // le viste non agganciate non sono in coordinate auto
+            }
+        }
+        if !seeded { (poses, links) = register(obs) }
+        // Tutto nel riferimento della vista ancora (o già in coordinate auto con il riferimento).
+        let moved: [LEDObservation] = source.map { o in
             let pose = poses[o.view] ?? Pose(phi: 0, t: .zero)
             var m = o
             m.point = o.point.map { SurfaceFit.rot(pose.phi, $0) + pose.t }
@@ -267,7 +281,17 @@ enum MultiViewMapper {
         }
         var fit: SurfaceFit.Result?
         var refMatches = 0
-        if let reference, !reference.isEmpty {
+        if seeded {
+            refMatches = links.filter { $0.linked }.map { $0.inliers }.reduce(0, +)
+            // Già in coordinate auto: rifinitura libera entro 15 cm e 3°, oltre costa.
+            let hold: SurfaceFit.Penalty = { phi, t in
+                var d = phi
+                while d > .pi { d -= 2 * .pi }
+                while d < -.pi { d += 2 * .pi }
+                return 0.05 * min(max(0, simd_length(t) - 0.15), 1) + 0.1 * max(0, abs(d) - 0.05)
+            }
+            fit = SurfaceFit.refine(scan: cloud, surface: surface, phi: 0, t: .zero, penalty: hold)
+        } else if let reference, !reference.isEmpty {
             let keyed = moved.compactMap { o in o.point.map { (o.key, $0) } }.filter { reference[$0.0] != nil }
             if keyed.count >= 15, let r = solveView(keyed, reference, tolerance: 0.25), r.inliers >= max(15, keyed.count / 4) {
                 refMatches = r.inliers
