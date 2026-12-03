@@ -1313,7 +1313,7 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
         if i % 10 == 3 { q += SIMD3(0.3, 0, -0.2) }
         ref[k, default: []].append(q)
     }
-    let t1 = Date()
+    let t2r = Date()
     if let res = MultiViewMapper.map(obs, positions: [:], surface: surf, occupancy: occ, copies: [:], reference: ref) {
         var errs: [Double] = []
         for i in seen {
@@ -1325,7 +1325,7 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
         let linked = res.links.filter { $0.linked }.count
         check(res.referenceMatches > 0 && linked == positions.count && med < 0.045 && Double(found) >= 0.9 * Double(seen.count),
               "multi-vista: con mappa di riferimento imprecisa, senza posizioni delle viste",
-              String(format: "%d/%d agganciate · errore mediano %.1f cm · %d/%d entro 6 cm · %.1f s", linked, positions.count, med * 100, found, seen.count, Date().timeIntervalSince(t1)))
+              String(format: "%d/%d agganciate · errore mediano %.1f cm · %d/%d entro 6 cm · %.1f s", linked, positions.count, med * 100, found, seen.count, Date().timeIntervalSince(t2r)))
     } else { check(false, "multi-vista: con mappa di riferimento") }
     // Con il riferimento, una vista che non vede LED noti resta fuori (non sporca la mappa) e lo dice.
     let strangers = obs.filter { $0.view == 2 }.map { o -> LEDObservation in var c = o; c.view = 77; c.key = LEDKey(controller: UUID(), pixel: o.key.pixel); return c }
