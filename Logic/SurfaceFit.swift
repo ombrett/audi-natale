@@ -51,6 +51,40 @@ enum SurfaceFit {
         }
     }
 
+    /// Allineamento da una posa "car = R(phi)·p + t".
+    static func alignment(phi: Double, t: SIMD3<Double>) -> CarAlignment {
+        CarAlignment(yaw: -phi, offset: -rot(-phi, t), scale: 1)
+    }
+
+    /// Valuta una posa sulla carrozzeria (distanze, punti lontani).
+    static func evaluate(scan: [SIMD3<Double>], surface: Surface, phi: Double, t: SIMD3<Double>) -> Result {
+        var dists: [Double] = []
+        var outliers: [Int] = []
+        for (i, p) in scan.enumerated() {
+            let d = surface.fine.nearest(rot(phi, p) + t, maxDistance: 0.5)?.distance ?? .infinity
+            dists.append(d)
+            if d > onSurface { outliers.append(i) }
+        }
+        let sorted = dists.sorted()
+        let m = sorted.isEmpty ? 1 : (sorted[sorted.count / 2].isFinite ? sorted[sorted.count / 2] : 1)
+        return Result(alignment: alignment(phi: phi, t: t), median: m,
+                      inlierRatio: scan.isEmpty ? 0 : Double(scan.count - outliers.count) / Double(scan.count), outliers: outliers)
+    }
+
+    /// Piccola rifinitura vicino alla posa identità (punti già in coordinate auto): accettata solo se migliora
+    /// e resta entro `maxShift` metri e `maxTurn` radianti.
+    static func refineNear(scan: [SIMD3<Double>], surface: Surface, maxShift: Double, maxTurn: Double) -> Result {
+        let all = Array(scan.indices)
+        let base = cost(all, scan, surface, 0, .zero, prior: nil)
+        let r = icp(all, scan, surface, phi: 0, t: .zero, iterations: 15, scheduled: false, keep: 0.8, prior: nil)
+        let c = median3(scan)
+        let shift = simd_distance(rot(r.phi, c) + r.t, c)
+        if r.cost < base - 1e-4, abs(r.phi) <= maxTurn, shift <= maxShift {
+            return evaluate(scan: scan, surface: surface, phi: r.phi, t: r.t)
+        }
+        return evaluate(scan: scan, surface: surface, phi: 0, t: .zero)
+    }
+
     /// Mediana per asse (robusta ai punti lontani).
     static func median3(_ pts: [SIMD3<Double>]) -> SIMD3<Double> {
         guard !pts.isEmpty else { return .zero }

@@ -102,6 +102,9 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
 
     // MARK: Una vista
 
+    /// Mappa di riferimento (posizioni sull'auto per indirizzo): se c'è, ogni vista si aggancia a quella.
+    var reference: [LEDKey: [SIMD3<Double>]]? { didSet { relink() } }
+
     /// Da dove è fatta ogni vista (serve ad appoggiare la mappa senza scambiare i lati).
     private var viewPositions: [Int: ViewPosition] = [:]
     private var pendingPosition: ViewPosition = .unknown
@@ -283,7 +286,7 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
     /// Aggancio delle viste tramite i LED in comune: aggiorna la nota di ogni vista (come le Twinkly, che chiedono
     /// di includere sempre una parte già scansionata).
     private func relink() {
-        let links = MultiViewMapper.register(observations).links
+        let links = MultiViewMapper.register(observations, seed: (reference?.count ?? 0) >= MultiViewMapper.minShared ? reference : nil).links
         for l in links {
             guard let i = views.firstIndex(where: { $0.id == l.view && $0.accepted }) else { continue }
             views[i].note = l.note
@@ -299,6 +302,7 @@ final class ARScanEngine: NSObject, ObservableObject, ARSessionDelegate {
         let url = CarSurface.modelURL
         let fallback = { self.makeMap(name: name) }
         let viewCount = views.filter { $0.accepted }.count
+        let reference = self.reference
         DispatchQueue.global(qos: .userInitiated).async {
             if let grid = CarSurface.shared.grid(url), let occ = CarSurface.shared.occupancy(url),
                let r = MultiViewMapper.map(obs, positions: positions, surface: grid, occupancy: occ, copies: copies, reference: ref) {

@@ -36,6 +36,19 @@ Ricerca sul protocollo, con distinzione documentato / dedotto / da verificare: *
 
 Il firmware più vicino analizzato (TR2309) ha buffer da **400 LED** e scrive fuori memoria, in modo persistente, oltre quel limite. Un solo controller da 1600 LED non è dimostrato: probabilmente servono più centraline (es. 4 × 400). L'app non supera 400 finché non sarà dimostrato il contrario. Dettagli in [docs/PROTOCOL.md §5](docs/PROTOCOL.md).
 
+## Versione 3.7 — scansione con mappa di riferimento
+
+- Scansione 3D › **Mappa di riferimento**: con una mappa già buona delle stesse centraline, ogni vista si
+  aggancia a quella per numero di LED (RANSAC sulle copie a Y), poi piccola rifinitura sulla carrozzeria
+  (massimo 10 cm e 3°). Forma e posizione non dipendono più dalla forma dell'auto né dal tracciamento AR.
+- Le viste che non vedono LED noti restano fuori dalla mappa e sono segnalate.
+
+## Versione 3.6 — mappatura multi-vista
+
+- Viste agganciate tra loro con i LED in comune, posizione della vista scelta dall'utente, LED messi dove il
+  raggio della fotocamera tocca la carrozzeria (niente vetri, fari, ruote).
+- Effetti anche a schermo bloccato (audio silenzioso + Bluetooth in background), elenco preset che resta aperto.
+
 ## Versione 3.5 — calibrazione colore per centralina
 
 - Centraline › impostazioni di una centralina › **Calibrazione colore**: ordine dei canali (RGB, GRB, …) e

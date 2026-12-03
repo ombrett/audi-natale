@@ -48,6 +48,7 @@ struct Scan3DScreen: View {
     @State private var saved: String?
     @State private var showSave = false
     @State private var position: ViewPosition = .unknown
+    @State private var referenceID: UUID?
     @State private var saving = false
     @State private var referenceID: UUID?
 
@@ -142,6 +143,17 @@ struct Scan3DScreen: View {
             Picker("Colore", selection: $colorIndex) {
                 ForEach(colors.indices, id: \.self) { Text(colors[$0].0).tag($0) }
             }.pickerStyle(.segmented)
+            Picker("Mappa di riferimento", selection: $referenceID) {
+                Text("Nessuna").tag(UUID?.none)
+                ForEach(carMaps.maps.filter { !$0.leds.isEmpty && $0.isMeasured }) { m in Text(m.name).tag(Optional(m.id)) }
+            }
+            .pickerStyle(.menu)
+            .disabled(engine.phase.isBusy)
+            .onChange(of: referenceID) { id in engine.reference = carMaps.maps.first { $0.id == id }?.referencePositions }
+            if referenceID != nil {
+                Text("Ogni vista si aggancia alla mappa scelta confrontando i numeri dei LED: forma e posizione sull'auto vengono da lì, poi una piccola rifinitura sulla carrozzeria. Ogni vista deve inquadrare LED già presenti in quella mappa (o in una vista già agganciata).")
+                    .font(.caption2).foregroundStyle(Theme.textSecondary)
+            }
             Picker("Codifica", selection: $coding) {
                 ForEach(MappingPlan.Coding.allCases, id: \.self) { Text($0.label).tag($0) }
             }

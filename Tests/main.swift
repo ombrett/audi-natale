@@ -1305,6 +1305,34 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
     let otherRef = [LEDKey(controller: UUID(), pixel: 1): [SIMD3<Double>(0, 1, 0)]]
     let fb = MultiViewMapper.map(obs, positions: hints, surface: surf, occupancy: occ, copies: [:], reference: otherRef)
     check(fb != nil && fb?.referenceMatches == 0, "multi-vista: riferimento senza LED in comune ignorato")
+    // Con una mappa di riferimento (imprecisa: rumore 2 cm, spostata di 4 cm, 10% di punti sbagliati di 30 cm),
+    // senza indicare da dove sono le viste: ogni vista si aggancia per numero di LED.
+    var ref: [LEDKey: [SIMD3<Double>]] = [:]
+    for (i, (k, p)) in truth.enumerated() {
+        var q = p + SIMD3(gauss(), gauss(), gauss()) * 0.02 + SIMD3(0.04, 0, 0)
+        if i % 10 == 3 { q += SIMD3(0.3, 0, -0.2) }
+        ref[k, default: []].append(q)
+    }
+    let t1 = Date()
+    if let res = MultiViewMapper.map(obs, positions: [:], surface: surf, occupancy: occ, copies: [:], reference: ref) {
+        var errs: [Double] = []
+        for i in seen {
+            let (k, p) = truth[i]
+            errs.append(res.leds.filter { $0.key == k }.map { simd_distance($0.world, p) }.min() ?? 9)
+        }
+        errs.sort()
+        let med = errs[errs.count / 2], found = errs.filter { $0 < 0.06 }.count
+        let linked = res.links.filter { $0.linked }.count
+        check(res.usedReference && linked == positions.count && med < 0.045 && Double(found) >= 0.9 * Double(seen.count),
+              "multi-vista: con mappa di riferimento imprecisa, senza posizioni delle viste",
+              String(format: "%d/%d agganciate · errore mediano %.1f cm · %d/%d entro 6 cm · %.1f s", linked, positions.count, med * 100, found, seen.count, Date().timeIntervalSince(t1)))
+    } else { check(false, "multi-vista: con mappa di riferimento") }
+    // Con il riferimento, una vista che non vede LED noti resta fuori (non sporca la mappa) e lo dice.
+    let strangers = obs.filter { $0.view == 2 }.map { o -> LEDObservation in var c = o; c.view = 77; c.key = LEDKey(controller: UUID(), pixel: o.key.pixel); return c }
+    let regRef = MultiViewMapper.register(obs + strangers, seed: ref)
+    check(regRef.poses[77] == nil && regRef.links.first { $0.view == 77 }?.note.contains("mappa di riferimento") == true
+          && regRef.links.filter { $0.view != 77 }.allSatisfy { $0.linked },
+          "multi-vista: vista senza LED noti esclusa e segnalata")
     // Una vista senza LED in comune non si aggancia e lo dice.
     let lone = obs.filter { $0.view == 0 }.prefix(5).map { o -> LEDObservation in var c = o; c.view = 42; c.key = LEDKey(controller: UUID(), pixel: 0); return c }
     let reg = MultiViewMapper.register(obs + lone)

@@ -54,9 +54,14 @@ enum MultiViewMapper {
         var linked: Bool         // agganciata con i LED (altrimenti resta la posa AR)
         var isAnchor: Bool
         var correctionCm: Double // di quanto è stata spostata rispetto alla posa AR
+        var toReference = false  // agganciata a una mappa di riferimento
 
         var note: String {
             if isAnchor { return "Vista di riferimento" }
+            if toReference {
+                return linked ? "Agganciata alla mappa di riferimento: \(inliers) LED in comune"
+                              : "Non agganciata: solo \(shared) LED in comune con la mappa di riferimento e le altre viste. Rifai la vista inquadrando LED già mappati."
+            }
             if linked { return String(format: "Agganciata: %d LED in comune (corretta di %.0f cm)", inliers, correctionCm) }
             return shared < MultiViewMapper.minShared
                 ? "Non agganciata: solo \(shared) LED in comune. Rifai la vista includendo anche una parte già scansionata."
@@ -71,12 +76,42 @@ enum MultiViewMapper {
 
     // MARK: 1) Aggancio delle viste
 
-    static func register(_ obs: [LEDObservation]) -> (poses: [Int: Pose], links: [ViewLink]) {
+    /// `seed`: posizioni note (coordinate auto) di una mappa di riferimento. Con il seme ogni vista si aggancia
+    /// direttamente a quella mappa (o alle viste già agganciate) e tutto finisce in coordinate auto.
+    static func register(_ obs: [LEDObservation], seed: [LEDKey: [SIMD3<Double>]]? = nil) -> (poses: [Int: Pose], links: [ViewLink]) {
         var byView: [Int: [(LEDKey, SIMD3<Double>)]] = [:]
         for o in obs { if let p = o.point { byView[o.view, default: []].append((o.key, p)) } }
         let allViews = Set(obs.map { $0.view })
         var poses: [Int: Pose] = [:]
         var links: [ViewLink] = []
+        if let seed, !seed.isEmpty {
+            var registered = seed
+            var pending = Set(byView.keys)
+            while !pending.isEmpty {
+                let v = pending.max { a, b in
+                    let sa = (byView[a] ?? []).filter { registered[$0.0] != nil }.count
+                    let sb = (byView[b] ?? []).filter { registered[$0.0] != nil }.count
+                    return sa < sb || (sa == sb && a > b)
+                }!
+                pending.remove(v)
+                let pts = byView[v] ?? []
+                let shared = pts.filter { registered[$0.0] != nil }
+                var link = ViewLink(view: v, shared: shared.count, inliers: 0, linked: false, isAnchor: false, correctionCm: 0, toReference: true)
+                if shared.count >= minShared, let r = solveView(shared, registered, tolerance: 0.12, identityFirst: false) {
+                    link.inliers = r.inliers
+                    if r.inliers >= max(minShared, Int(Double(shared.count) * 0.3)) {
+                        link.linked = true
+                        poses[v] = r.pose
+                        for (k, p) in pts { registered[k, default: []].append(SurfaceFit.rot(r.pose.phi, p) + r.pose.t) }
+                    }
+                }
+                links.append(link)
+            }
+            for v in allViews where !links.contains(where: { $0.view == v }) {
+                links.append(ViewLink(view: v, shared: 0, inliers: 0, linked: false, isAnchor: false, correctionCm: 0, toReference: true))
+            }
+            return (poses, links.sorted { $0.view < $1.view })
+        }
         guard let anchor = byView.max(by: { $0.value.count < $1.value.count || ($0.value.count == $1.value.count && $0.key > $1.key) })?.key else {
             for v in allViews.sorted() { poses[v] = Pose(phi: 0, t: .zero); links.append(ViewLink(view: v, shared: 0, inliers: 0, linked: false, isAnchor: false, correctionCm: 0)) }
             return (poses, links)
@@ -132,10 +167,10 @@ enum MultiViewMapper {
             return out
         }
         var best = Pose(phi: 0, t: .zero)
-        var bestIn = inliers(best)
+        var bestIn = identityFirst ? inliers(best) : []
         var rng = SplitMix(seed: UInt64(shared.count) &* 2654435761)
         let n = shared.count
-        for _ in 0..<600 {
+        for _ in 0..<(identityFirst ? 600 : 1500) {
             let i = Int(rng.next() % UInt64(n)), j = Int(rng.next() % UInt64(n))
             guard i != j else { continue }
             let (ki, pi) = shared[i], (kj, pj) = shared[j]
