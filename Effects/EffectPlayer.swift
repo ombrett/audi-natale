@@ -56,6 +56,9 @@ final class EffectPlayer: ObservableObject {
     private var displayTimer: Timer?
     private var startTime = CACurrentMediaTime()
     private var itemStart = CACurrentMediaTime()
+    /// Comandi massimi per centralina per fotogramma Live (0 = fotogramma completo): più basso = più fluido.
+    var frameBudget = 30
+
     private var liveRunning = false {
         // Con lo schermo bloccato iOS sospenderebbe l'app: mentre si invia all'auto la si tiene viva.
         didSet {
@@ -263,7 +266,7 @@ final class EffectPlayer: ObservableObject {
         let targets = FrameSplitter.split(frame, controllers: hub.controllers)
         let since = Date()
         let began = CACurrentMediaTime()
-        hub.apply(targets, brightness: brightness, window: window)
+        hub.apply(targets, brightness: brightness, window: window, budget: frameBudget > 0 ? frameBudget : nil)
         hub.whenIdle(since: since, timeout: 30) { [weak self] error in
             guard let self else { return }
             if let error {

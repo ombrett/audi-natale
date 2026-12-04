@@ -210,6 +210,9 @@ final class ControllerLink: NSObject, ObservableObject, Identifiable {
     // MARK: Disegno (DOOD verificato, a finestra)
 
     /// `calibration`: nil = quella salvata della centralina; passarne una per provarla senza salvarla.
+    /// Massimo comandi per fotogramma (solo Live): nil = fotogramma completo e esatto (scansione, colori fissi).
+    var frameBudget: Int?
+
     func apply(target: [RGB], mode: DIYMode = .static, speed: Int = 100, calibration: ColorCalibration? = nil) {
         guard isReady else { return }
         let n = min(config.ledCount, IdealProtocol.maxSafeLEDs)
@@ -240,7 +243,9 @@ final class ControllerLink: NSObject, ObservableObject, Identifiable {
         if canvasAnimation != (diyMode, diySpeed) { canvas = nil }
         canvasAnimation = (diyMode, diySpeed)
         let current = canvas?.count == target.count ? canvas : nil
-        let ops = PixelPlanner.plan(current: current, target: target)
+        let ops = (frameBudget ?? 0) > 0
+            ? PixelPlanner.budgeted(current: current, target: target, budget: frameBudget!)
+            : PixelPlanner.plan(current: current, target: target)
         if ops.isEmpty {
             transfer = LinkTransfer(total: 0, done: 0, startedAt: Date(), retries: 0, finishedAt: Date(), error: nil)
             finished()

@@ -202,11 +202,12 @@ final class ControllerHub: NSObject, ObservableObject {
     // MARK: Invio coordinato
 
     /// Invia a ogni centralina pronta il suo disegno; gli invii procedono in parallelo.
-    func apply(_ targets: [UUID: [RGB]], mode: DIYMode = .static, speed: Int = 100, brightness: Int, window: Int) {
+    func apply(_ targets: [UUID: [RGB]], mode: DIYMode = .static, speed: Int = 100, brightness: Int, window: Int, budget: Int? = nil) {
         for link in readyLinks {
             guard let t = targets[link.id] else { continue }
             link.brightness = brightness
             link.sendWindow = window
+            link.frameBudget = budget
             link.apply(target: t, mode: mode, speed: speed)
         }
     }

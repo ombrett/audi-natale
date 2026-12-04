@@ -1327,6 +1327,44 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
               "multi-vista: con mappa di riferimento imprecisa, senza posizioni delle viste",
               String(format: "%d/%d agganciate · errore mediano %.1f cm · %d/%d entro 6 cm · %.1f s", linked, positions.count, med * 100, found, seen.count, Date().timeIntervalSince(t2r)))
     } else { check(false, "multi-vista: con mappa di riferimento") }
+    // Vista "dall'alto" sul tetto: i suoi LED non sono nella mappa di riferimento, ma stesso tracciamento AR
+    // delle altre viste: viene messa con la loro correzione e tenuta perché i punti stanno sulla carrozzeria.
+    do {
+        let roofKeys = (0..<30).map { LEDKey(controller: ctrls[3].id, pixel: $0) }
+        var roofObs: [LEDObservation] = []
+        // Stesso salto AR per tutte le viste (realistico: una sola sessione).
+        let phi = 2.4, tv = SIMD3<Double>(1.7, -1.1, -2.3)
+        func w(_ p: SIMD3<Double>) -> SIMD3<Double> { SurfaceFit.rot(phi, p) + tv }
+        var sameSession: [LEDObservation] = []
+        for o in obs where o.view < 3 {
+            // ricostruisce le osservazioni delle prime 3 viste con un unico salto AR
+            sameSession.append(o)
+        }
+        let cam = SIMD3<Double>(0, 2.6, 1.2)
+        for (i, k) in roofKeys.enumerated() {
+            let x = -0.9 + Double(i % 10) * 0.12, z = 0.15 + Double(i / 10) * 0.15
+            guard let top = surf.fine.nearest(SIMD3(x, 1.45, z), maxDistance: 0.2)?.point else { continue }
+            let d = simd_normalize(top - cam)
+            roofObs.append(LEDObservation(key: k, view: 50, point: w(top), ray: Ray(origin: w(cam), direction: SurfaceFit.rot(phi, d)), weight: 1))
+        }
+        // Le viste "vere" con lo stesso salto AR: si generano dai LED veri.
+        var base: [LEDObservation] = []
+        for (v, pos) in [ViewPosition.right, .frontRight, .rearRight].enumerated() {
+            let b = pos.bearing!
+            let c = SIMD3<Double>(3.6 * cos(b), 1.5, 3.6 * sin(b))
+            for (k, p) in truth where simd_dot(simd_normalize(p - c), simd_normalize(SIMD3(0, 0.6, 0) - c)) > cos(0.6) {
+                guard let h = SurfaceFit.cast(origin: c, direction: simd_normalize(p - c), occupancy: occ, surface: surf), simd_distance(h, p) < 0.05 else { continue }
+                base.append(LEDObservation(key: k, view: 60 + v, point: w(p), ray: Ray(origin: w(c), direction: SurfaceFit.rot(phi, simd_normalize(p - c))), weight: 1))
+            }
+        }
+        if let res = MultiViewMapper.map(base + roofObs, positions: [:], surface: surf, occupancy: occ, copies: [:], reference: ref) {
+            let roofLeds = res.leds.filter { $0.key.controller == ctrls[3].id }
+            let link = res.links.first { $0.view == 50 }
+            check(link?.linked == true && link?.byTracking == true && roofLeds.count >= 25 && roofLeds.allSatisfy { $0.world.y > 1.2 },
+                  "multi-vista: tetto visto solo dall'alto tenuto grazie al tracciamento", "\(roofLeds.count) LED sul tetto · \(link?.note ?? "-")")
+        } else { check(false, "multi-vista: tetto dall'alto") }
+        _ = sameSession
+    }
     // Con il riferimento, una vista che non vede LED noti resta fuori (non sporca la mappa) e lo dice.
     let strangers = obs.filter { $0.view == 2 }.map { o -> LEDObservation in var c = o; c.view = 77; c.key = LEDKey(controller: UUID(), pixel: o.key.pixel); return c }
     let regRef = MultiViewMapper.register(obs + strangers, seed: ref)
@@ -1358,6 +1396,32 @@ do {
     check(ScanGuide.next(targets: tg, seen: all, done: [.right, .front, .top]) == nil, "guida: niente da consigliare quando tutto è visto")
     check(ScanGuide.faces(SIMD3(0, 1.42, 0.3), .top) && !ScanGuide.faces(SIMD3(0, 0.7, 0.85), .left) && ScanGuide.faces(SIMD3(0, 0.7, 0.85), .right),
           "guida: tetto dall'alto, fiancata destra non da sinistra")
+}
+
+// MARK: Live a budget (3.7.2)
+do {
+    let n = 200
+    let cur = [RGB](repeating: .black, count: n)
+    let tgt = (0..<n).map { RGB(r: UInt8($0), g: UInt8(255 - $0), b: 40) }   // ogni LED diverso: 201 comandi pieni
+    let full = PixelPlanner.plan(current: cur, target: tgt)
+    let b = PixelPlanner.budgeted(current: cur, target: tgt, budget: 30)
+    var canvas = cur
+    var frames = 0
+    func err(_ a: [RGB]) -> Int { zip(a, tgt).reduce(0) { $0 + abs(Int($1.0.r) - Int($1.1.r)) + abs(Int($1.0.g) - Int($1.1.g)) + abs(Int($1.0.b) - Int($1.1.b)) } }
+    let e0 = err(canvas)
+    while frames < 20 {
+        let ops = PixelPlanner.budgeted(current: canvas, target: tgt, budget: 30)
+        if ops.isEmpty { break }
+        for o in ops { PixelPlanner.apply(o, to: &canvas) }
+        frames += 1
+    }
+    check(full.count > 150 && b.count <= 30 && canvas == tgt && frames <= 8,
+          "live a budget: massimo 30 comandi per fotogramma, l'immagine arriva esatta in pochi fotogrammi",
+          "\(full.count) comandi pieni → \(b.count) per fotogramma, esatta dopo \(frames) fotogrammi")
+    var c2 = cur
+    for o in b { PixelPlanner.apply(o, to: &c2) }
+    check(err(c2) < e0 / 2, "live a budget: il primo fotogramma toglie più di metà dell'errore", "errore \(e0) → \(err(c2))")
+    check(PixelPlanner.budgeted(current: cur, target: [RGB](repeating: .red, count: n), budget: 30) == [.fill(.red)], "live a budget: colore unico = un solo riempimento")
 }
 
 print("\n\(passed) superati, \(failures) falliti")

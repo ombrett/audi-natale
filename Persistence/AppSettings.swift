@@ -14,6 +14,8 @@ final class AppSettings: ObservableObject {
     @Published var ledCount: Int { didSet { defaults.set(ledCount, forKey: Keys.ledCount) } }
     /// Comandi DOOD inviati prima di attendere le conferme (1 = uno alla volta).
     @Published var sendWindow: Int { didSet { defaults.set(sendWindow, forKey: Keys.sendWindow) } }
+    /// Comandi per fotogramma nel Live (0 = completo).
+    @Published var liveBudget: Int { didSet { defaults.set(liveBudget, forKey: Keys.liveBudget) } }
     @Published var lastPeripheralID: String? { didSet { defaults.set(lastPeripheralID, forKey: Keys.lastPeripheral) } }
 
     enum Keys {
@@ -25,6 +27,7 @@ final class AppSettings: ObservableObject {
         static let ledCount = "ledCount"
         static let lastPeripheral = "lastPeripheralID"
         static let sendWindow = "sendWindow"
+        static let liveBudget = "liveBudget"
         static let confirmedPrefix = "confirmedTags."
     }
 
@@ -40,6 +43,7 @@ final class AppSettings: ObservableObject {
         ledCount = min(max(storedCount, 1), IdealProtocol.maxSafeLEDs)
         lastPeripheralID = defaults.string(forKey: Keys.lastPeripheral)
         sendWindow = min(max(defaults.object(forKey: Keys.sendWindow) as? Int ?? 6, 1), 8)
+        liveBudget = min(max(defaults.object(forKey: Keys.liveBudget) as? Int ?? 30, 0), 200)
     }
 
     /// Tag a cui un controller specifico ha risposto con un ack ("…OK"): verificati sul dispositivo.

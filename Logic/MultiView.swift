@@ -55,9 +55,11 @@ enum MultiViewMapper {
         var isAnchor: Bool
         var correctionCm: Double // di quanto è stata spostata rispetto alla posa AR
         var toReference = false  // agganciata a una mappa di riferimento
+        var byTracking = false   // pochi LED in comune: messa con il tracciamento AR delle altre viste e verificata sulla carrozzeria
 
         var note: String {
             if isAnchor { return "Vista di riferimento" }
+            if byTracking { return "Agganciata con il tracciamento delle altre viste: \(inliers) LED sulla carrozzeria" }
             if toReference {
                 return linked ? "Agganciata alla mappa di riferimento: \(inliers) LED in comune"
                               : "Non agganciata: solo \(shared) LED in comune con la mappa di riferimento e le altre viste. Rifai la vista inquadrando LED già mappati."
@@ -244,9 +246,29 @@ enum MultiViewMapper {
         var (poses, links) = (([Int: Pose]()), [ViewLink]())
         var source = obs
         if let reference, reference.keys.filter({ obsKeys.contains($0) }).count >= minShared {
-            let r = register(obs, seed: reference)
-            if r.links.contains(where: { $0.linked }) {
+            var r = register(obs, seed: reference)
+            let linkedPoses = r.links.filter { $0.linked }.compactMap { r.poses[$0.view] }
+            if !linkedPoses.isEmpty {
                 seeded = true
+                // Viste con pochi LED noti (es. il tetto visto dall'alto): stesso tracciamento AR delle altre, quindi
+                // si prova la correzione mediana delle viste agganciate e la si tiene se i suoi punti stanno sulla carrozzeria.
+                if linkedPoses.count >= 2 {
+                    let phis = linkedPoses.map { $0.phi }.sorted()
+                    let med = Pose(phi: phis[phis.count / 2], t: SurfaceFit.median3(linkedPoses.map { $0.t }))
+                    let spread = linkedPoses.map { simd_distance($0.t, med.t) }.max() ?? 1
+                    for i in r.links.indices where !r.links[i].linked && spread < 0.25 {
+                        let v = r.links[i].view
+                        let pts = obs.filter { $0.view == v }.compactMap { $0.point }
+                        guard pts.count >= 8 else { continue }
+                        let near = pts.filter { surface.fine.nearest(SurfaceFit.rot(med.phi, $0) + med.t, maxDistance: 0.08) != nil }.count
+                        if Double(near) >= 0.5 * Double(pts.count) {
+                            r.poses[v] = med
+                            r.links[i].linked = true
+                            r.links[i].byTracking = true
+                            r.links[i].inliers = near
+                        }
+                    }
+                }
                 (poses, links) = (r.poses, r.links)
                 source = obs.filter { r.poses[$0.view] != nil }   // le viste non agganciate non sono in coordinate auto
             }

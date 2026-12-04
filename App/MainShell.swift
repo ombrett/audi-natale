@@ -51,6 +51,7 @@ struct MainShell: View {
         }
         .onChange(of: settings.diyBrightness) { _ in syncSending() }
         .onChange(of: settings.sendWindow) { _ in syncSending() }
+        .onChange(of: settings.liveBudget) { _ in syncSending() }
         .onChange(of: carMaps.activeID) { _ in player.setMap(carMaps.active); ui.studioSelection = nil }
         .onChange(of: hub.controllers) { _ in player.setMap(carMaps.active) }
     }
@@ -58,6 +59,7 @@ struct MainShell: View {
     private func syncSending() {
         player.brightness = settings.diyBrightness
         player.window = settings.sendWindow
+        player.frameBudget = settings.liveBudget
         player.setMap(carMaps.active)
     }
 }
