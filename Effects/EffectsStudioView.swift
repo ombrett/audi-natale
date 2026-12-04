@@ -103,7 +103,7 @@ struct EffectsStudioView: View {
             if player.mode == .live {
                 VStack(alignment: .leading, spacing: 4) {
                     if let fps = player.liveFPS, let dt = player.lastFrameSeconds {
-                        Text(String(format: "Live: %.2f fotogrammi/s · ultimo fotogramma %.1f s", fps, dt)).font(Theme.monoSmall)
+                        Text(String(format: "Live: %.2f fotogrammi/s · ultimo fotogramma %.1f s · %.0f comandi/s", fps, dt, player.commandsPerSecond)).font(Theme.monoSmall)
                     }
                     if let s = player.liveStatus { Text(s).font(.caption).foregroundStyle(Theme.warning) }
                     Text("Ogni fotogramma viene inviato a tutte le centraline e confermato LED per LED (circa 72 comandi/s ciascuna, misurato). Gli effetti che cambiano tutti i LED a ogni fotogramma scorrono a scatti: è il limite del protocollo, non dell'app. Il modello mostra esattamente il fotogramma inviato.")

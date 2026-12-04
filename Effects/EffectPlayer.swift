@@ -59,6 +59,9 @@ final class EffectPlayer: ObservableObject {
     /// Comandi massimi per centralina per fotogramma Live (0 = fotogramma completo): più basso = più fluido.
     var frameBudget = 30
 
+    /// Comandi al secondo misurati, sommati su tutte le centraline pronte (ultimo invio di ciascuna).
+    var commandsPerSecond: Double { hub.orderedLinks.filter { $0.isReady }.compactMap { $0.lastRate }.reduce(0, +) }
+
     private var liveRunning = false {
         // Con lo schermo bloccato iOS sospenderebbe l'app: mentre si invia all'auto la si tiene viva.
         didSet {

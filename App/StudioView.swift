@@ -268,7 +268,7 @@ struct StudioView: View {
                     .map { "\(controllerLetter($0.offset)) \($0.element.state.label.lowercased())" }.joined(separator: ", ")
                 note("Live su \(ready)/\(total): \(missing). Le altre continuano.", Theme.warning)
             } else if let fps = player.liveFPS {
-                note(String(format: "Live · %.2f fotogrammi/s inviati", fps), Theme.textSecondary)
+                note(String(format: "Live · %.2f fotogrammi/s · %.0f comandi/s", fps, player.commandsPerSecond), Theme.textSecondary)
             }
             if let s = player.liveStatus { note(s, Theme.danger) }
         } else if hub.readyLinks.isEmpty {

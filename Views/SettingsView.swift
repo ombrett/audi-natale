@@ -10,12 +10,12 @@ struct SettingsView: View {
         Form {
             Section {
                 Stepper("Luminosità LED: \(settings.diyBrightness)%", value: $settings.diyBrightness, in: 1...100, step: 5)
-                Stepper("Finestra di invio: \(settings.sendWindow)", value: $settings.sendWindow, in: 1...8)
+                Stepper("Finestra di invio: \(settings.sendWindow)\(settings.sendWindow > 8 ? " (sperimentale)" : "")", value: $settings.sendWindow, in: 1...32)
                 Stepper(settings.liveBudget == 0 ? "Live: fotogramma completo" : "Live: \(settings.liveBudget) comandi per fotogramma",
                         value: $settings.liveBudget, in: 0...200, step: 10)
                 Toggle("Continua con lo schermo bloccato", isOn: $keepAlive)
             } header: { Text("Invio alle centraline") } footer: {
-                Text("Valgono per Effetti, Live e Scansione. Finestra 6 = circa 72 comandi/s per centralina, misurato su ISP-B0717F. Live: con 30 comandi per fotogramma ogni centralina si aggiorna circa 2–2,5 volte al secondo; se l'effetto cambia più LED, arrivano prima quelli che cambiano di più e il resto nei fotogrammi dopo. 0 = fotogramma completo ed esatto (più lento). Con \"Continua con lo schermo bloccato\" gli effetti inviati all'auto proseguono anche bloccando il telefono (l'app resta attiva con un audio silenzioso che non interrompe la musica; consuma un po' più di batteria).")
+                Text("Valgono per Effetti, Live e Scansione. Finestra 6 = circa 72 comandi/s per centralina, misurato su ISP-B0717F con l'invio a blocchi; ora la finestra scorre (un comando parte appena arriva una conferma). Oltre 8 è sperimentale: alza i comandi/s se la centralina regge; se compaiono errori \"Conferme mancanti\", torna a un valore più basso. Live: con 30 comandi per fotogramma ogni centralina si aggiorna circa 2–2,5 volte al secondo; se l'effetto cambia più LED, arrivano prima quelli che cambiano di più e il resto nei fotogrammi dopo. 0 = fotogramma completo ed esatto (più lento). Con \"Continua con lo schermo bloccato\" gli effetti inviati all'auto proseguono anche bloccando il telefono (l'app resta attiva con un audio silenzioso che non interrompe la musica; consuma un po' più di batteria).")
             }
             Section {
                 NavigationLink { BluetoothLabView() } label: { Label("Bluetooth Lab (diagnostica, HEX, log)", systemImage: "antenna.radiowaves.left.and.right") }

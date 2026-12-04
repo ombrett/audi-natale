@@ -270,47 +270,62 @@ final class ControllerLink: NSObject, ObservableObject, Identifiable {
         }
     }
 
-    private func nextBatch() {
-        guard !opQueue.isEmpty else { finished(); return }
-        let n = min(max(sendWindow, 1), 8, opQueue.count)
-        batch = Array(opQueue.prefix(n))
-        opQueue.removeFirst(n)
-        batchRetried = false
-        transmitBatch()
+    /// Finestra scorrevole: fino a `sendWindow` comandi in volo; a ogni conferma DOODOK ne parte subito un altro
+    /// (prima si aspettava l'intero blocco). Più comandi al secondo a parità di conferme.
+    private func nextBatch() { pump() }
+
+    private func pump() {
+        let w = min(max(sendWindow, 1), 32)
+        var sentAny = false
+        while batch.count < w, !opQueue.isEmpty {
+            let op = opQueue.removeFirst()
+            do {
+                if let err = send(try packet(op), label: "DOOD") { fail(err); return }
+            } catch { fail("\(error)"); return }
+            batch.append(op)
+            sentAny = true
+        }
+        if batch.isEmpty && opQueue.isEmpty { finished(); return }
+        if sentAny || opTimeout == nil { armTimeout() }
+    }
+
+    private func armTimeout() {
+        opTimeout?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.batchTimedOut() }
+        opTimeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 + 0.05 * Double(batch.count), execute: work)
     }
 
     private func transmitBatch() {
-        batchAcks = 0
+        // Reinvio dei comandi ancora senza conferma (impostare un pixel due volte non fa danni).
         for op in batch {
             do {
                 if let err = send(try packet(op), label: "DOOD") { fail(err); return }
             } catch { fail("\(error)"); return }
         }
-        opTimeout?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.batchTimedOut() }
-        opTimeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 + 0.15 * Double(batch.count), execute: work)
+        armTimeout()
     }
 
     private func ackDOOD() {
         guard !batch.isEmpty else { return }
-        batchAcks += 1
-        guard batchAcks >= batch.count else { return }
-        opTimeout?.cancel()
-        if var c = canvas { for op in batch { PixelPlanner.apply(op, to: &c) }; canvas = c }
-        transfer?.done += batch.count
-        batch = []
-        nextBatch()
+        let op = batch.removeFirst()
+        batchRetried = false
+        if var c = canvas { PixelPlanner.apply(op, to: &c); canvas = c }
+        transfer?.done += 1
+        if batch.isEmpty && opQueue.isEmpty { opTimeout?.cancel(); opTimeout = nil; finished(); return }
+        armTimeout()
+        pump()
     }
 
     private func batchTimedOut() {
+        opTimeout = nil
         guard !batch.isEmpty else { return }
         if !batchRetried {
             batchRetried = true
             transfer?.retries += 1
             transmitBatch()
         } else {
-            fail("Conferme DOODOK mancanti (\(batchAcks)/\(batch.count))")
+            fail("Conferme DOODOK mancanti (\(batch.count) in sospeso)")
         }
     }
 
