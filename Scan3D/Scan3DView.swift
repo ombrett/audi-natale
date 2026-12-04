@@ -126,8 +126,33 @@ struct Scan3DScreen: View {
         }
     }
 
+    /// LED da vedere: dalla mappa di riferimento se scelta, altrimenti dal progetto (solo centraline collegate).
+    private var guideTargets: [(LEDKey, SIMD3<Double>)] {
+        let ready = Set(hub.readyEnabled.map { $0.id })
+        if let ref = engine.reference, !ref.isEmpty {
+            return ref.flatMap { k, ps in ready.isEmpty || ready.contains(k.controller) ? ps.map { (k, $0) } : [] }
+        }
+        let ctrls = ready.isEmpty ? hub.controllers : hub.controllers.filter { ready.contains($0.id) }
+        return (ProjectLayout.designPoints(controllers: ctrls) ?? []).map { ($0.key, $0.position) }
+    }
+    private var donePositions: Set<ViewPosition> { Set(engine.views.filter { $0.accepted }.map { $0.position }) }
+    private var seenKeys: Set<LEDKey> { Set(engine.observations.map { $0.key }) }
+    private var guideSuggestions: [ScanGuide.Suggestion] { ScanGuide.suggestions(targets: guideTargets, seen: seenKeys, done: donePositions) }
+    private var guideNext: ScanGuide.Suggestion? { ScanGuide.next(targets: guideTargets, seen: seenKeys, done: donePositions) }
+
     private var controlCard: some View {
         Card(title: "Vista successiva", systemImage: "figure.walk.motion") {
+            ScanGuideView(suggestions: guideSuggestions, next: guideNext, done: donePositions, selected: $position)
+            if let n = guideNext {
+                Text("Consigliata: **\(n.position.label)** — \(n.toSee) LED ancora da vedere\(n.known > 0 ? ", \(n.known) già visti per agganciarla" : "").")
+                    .font(.caption)
+                Text(ScanGuide.instructions(n.position)).font(.caption).foregroundStyle(Theme.textSecondary)
+                if position != n.position {
+                    Button("Vado lì: \(n.position.label)") { position = n.position }.buttonStyle(AccentButtonStyle(filled: false))
+                }
+            } else if !engine.views.isEmpty {
+                Label("Tutte le parti sono state viste: puoi salvare.", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(Theme.ok)
+            }
             Picker("Da dove inquadri?", selection: $position) {
                 ForEach(ViewPosition.allCases) { Text($0 == .unknown ? "Scegli da dove inquadri…" : $0.label).tag($0) }
             }
@@ -278,5 +303,57 @@ struct Scan3DScreen: View {
             saved = map.name
             saving = false
         }
+    }
+}
+
+
+/// Pianta dall'alto: l'auto al centro (muso in alto), le 8 posizioni attorno e "dall'alto".
+/// Verde = già fatta, rossa = consigliata, il numero = LED ancora da vedere da lì. Tocca per sceglierla.
+struct ScanGuideView: View {
+    let suggestions: [ScanGuide.Suggestion]
+    let next: ScanGuide.Suggestion?
+    let done: Set<ViewPosition>
+    @Binding var selected: ViewPosition
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            let c = CGPoint(x: w / 2, y: h / 2)
+            ZStack {
+                // Auto vista dall'alto, muso in alto.
+                RoundedRectangle(cornerRadius: 14).fill(Theme.surfaceHigh)
+                    .frame(width: w * 0.22, height: h * 0.62).position(c)
+                RoundedRectangle(cornerRadius: 6).stroke(Theme.stroke, lineWidth: 1)
+                    .frame(width: w * 0.16, height: h * 0.22).position(x: c.x, y: c.y - h * 0.02)
+                Text("MUSO").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.textSecondary)
+                    .position(x: c.x, y: c.y - h * 0.27)
+                ForEach(ScanGuide.candidates.filter { $0 != .top }, id: \.self) { pos in
+                    let b = pos.bearing ?? 0
+                    // bearing 0 = davanti (su), +90° = destra (a destra sullo schermo).
+                    let p = CGPoint(x: c.x + sin(b) * w * 0.36, y: c.y - cos(b) * h * 0.42)
+                    dot(pos).position(p)
+                }
+                dot(.top).position(x: w - 34, y: 22)
+            }
+        }
+        .frame(height: 210)
+    }
+
+    private func dot(_ pos: ViewPosition) -> some View {
+        let n = suggestions.first { $0.position == pos }?.toSee ?? 0
+        let isDone = done.contains(pos), isNext = next?.position == pos, isSel = selected == pos
+        let fill: Color = isDone ? Color(red: 0.2, green: 0.72, blue: 0.45) : (isNext ? Theme.accent : Theme.surfaceHigh)
+        return Button { selected = pos } label: {
+            VStack(spacing: 1) {
+                Image(systemName: pos == .top ? "arrow.down.to.line" : (isDone ? "checkmark" : "camera.fill")).font(.system(size: 11, weight: .bold))
+                Text(isDone ? "fatta" : "\(n)").font(.system(size: 9, weight: .semibold, design: .monospaced))
+            }
+            .foregroundColor(isDone || isNext ? .white : Theme.textSecondary)
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(fill))
+            .overlay(Circle().stroke(isSel ? Color.white : .clear, lineWidth: 2))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(pos.label)
     }
 }

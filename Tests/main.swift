@@ -1340,6 +1340,26 @@ if let glbData = FileManager.default.contents(atPath: "Resources/Audi_A1_LED1600
           "multi-vista: vista senza LED in comune segnalata")
 }
 
+// MARK: Guida "dove mettersi" (3.7.1)
+do {
+    let k = { (i: Int) in LEDKey(controller: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, pixel: i) }
+    // Fiancata destra (z = +0.85), cofano destro, tetto destro.
+    var tg: [(LEDKey, SIMD3<Double>)] = []
+    for i in 0..<60 { tg.append((k(i), SIMD3(-1.6 + Double(i) * 0.055, 0.7, 0.85))) }
+    for i in 0..<20 { tg.append((k(100 + i), SIMD3(1.3 + Double(i % 5) * 0.1, 0.95, 0.1 + Double(i / 5) * 0.15))) }
+    for i in 0..<15 { tg.append((k(200 + i), SIMD3(-0.8 + Double(i) * 0.08, 1.42, 0.3))) }
+    let first = ScanGuide.next(targets: tg, seen: [], done: [])
+    check(first?.position == .right, "guida: la prima vista consigliata è il lato con più LED", "\(first?.position.label ?? "-")")
+    let seenSide = Set((0..<60).map(k))
+    let second = ScanGuide.next(targets: tg, seen: seenSide, done: [.right])
+    check(second != nil && second!.position != .right && second!.position != .left && second!.toSee > 0,
+          "guida: dopo la fiancata consiglia un'altra parte con LED da vedere", "\(second?.position.label ?? "-") · \(second?.toSee ?? 0) da vedere · \(second?.known ?? 0) già visti")
+    let all = Set(tg.map { $0.0 })
+    check(ScanGuide.next(targets: tg, seen: all, done: [.right, .front, .top]) == nil, "guida: niente da consigliare quando tutto è visto")
+    check(ScanGuide.faces(SIMD3(0, 1.42, 0.3), .top) && !ScanGuide.faces(SIMD3(0, 0.7, 0.85), .left) && ScanGuide.faces(SIMD3(0, 0.7, 0.85), .right),
+          "guida: tetto dall'alto, fiancata destra non da sinistra")
+}
+
 print("\n\(passed) superati, \(failures) falliti")
 if let dir = CommandLine.arguments.dropFirst().first {
     try? "\(passed) superati, \(failures) falliti\n".write(toFile: dir + "/logic-summary.txt", atomically: true, encoding: .utf8)
